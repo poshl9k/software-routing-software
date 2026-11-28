@@ -22,6 +22,11 @@ ADR-0020 makes the panel the subscriber resolver, and the panel host runs Unboun
 with its own applied configuration, so both products share the generator while the
 policy they compose into it differs. Proxy subscription imports are shared
 outbound functionality, not the future panel-only subscriber model.
+Captured-contour health, the router-only AWG kernel-module policy and
+tunnel-exit routing tables follow the router split target even though the
+shared apply pipeline still invokes them. The backend-agnostic tunnel
+daemon, AWG masking validator and rule-set path helpers are shared core
+code used by both products.
 """
 from typing import Literal
 
@@ -35,15 +40,31 @@ MODULE_PROFILES: dict[str, ModuleProfile] = {
     'vs_master.auth': 'master',
     'vs_master.backup': 'master',
     'vs_master.bridge': 'master',
+    'vs_master.change_admin_password': 'master',
+    'vs_master.client_api': 'master',
+    'vs_master.content': 'master',
+    'vs_master.device_bot': 'master',
+    'vs_master.device_service': 'master',
+    'vs_master.email_recovery': 'master',
     'vs_master.exports': 'master',
+    'vs_master.host_guard': 'master',
+    'vs_master.mail': 'master',
     'vs_master.migrate_node': 'master',
     'vs_master.models': 'master',
     'vs_master.notifications': 'master',
+    'vs_master.payments_api': 'master',
     'vs_master.portal_api': 'master',
+    'vs_master.ruleset_import': 'master',
+    'vs_master.rulesets': 'master',
+    'vs_master.rulesets_api': 'master',
     'vs_master.stars': 'master',
+    'vs_master.subscriptions_api': 'master',
+    'vs_master.support': 'master',
+    'vs_master.support_delivery': 'master',
     'vs_master.worker': 'master',
     'vs_master.worker_main': 'master',
     'vs_master.telegram_bot': 'master',
+    'vs_master.telegram_login': 'master',
     'vs_portal.errors': 'panel',
     'vs_portal.models': 'panel',
     'vs_portal.security': 'panel',
@@ -51,10 +72,12 @@ MODULE_PROFILES: dict[str, ModuleProfile] = {
     'vs_router.app': 'core',
     'vs_router.db': 'core',
     'vs_router.management': 'core',
+    'vs_router.masking': 'core',
     'vs_router.master_bridge_app': 'panel',
     'vs_router.master_bridge_bootstrap': 'panel',
     'vs_router.profile': 'core',
     'vs_router.profiles': 'core',
+    'vs_router.ruleset_paths': 'core',
     'vs_router.schema': 'core',
     'vs_router.secrets': 'core',
     'vs_router.telegram_bot': 'panel',
@@ -72,6 +95,8 @@ MODULE_PROFILES: dict[str, ModuleProfile] = {
     'vs_router.agent.dnscrypt_service': 'core',
     'vs_router.agent.downloader': 'core',
     'vs_router.agent.engine': 'core',
+    'vs_router.agent.health': 'router',
+    'vs_router.agent.kernel_module': 'router',
     'vs_router.agent.management_console': 'panel',
     'vs_router.agent.master_bridge_publication': 'core',
     'vs_router.agent.network_ownership': 'core',
@@ -90,6 +115,8 @@ MODULE_PROFILES: dict[str, ModuleProfile] = {
     'vs_router.agent.subscriptions': 'core',
     'vs_router.agent.tproxy_apply': 'core',
     'vs_router.agent.tunnel_start': 'core',
+    'vs_router.agent.tunnel_daemon': 'core',
+    'vs_router.agent.tunnel_policy': 'router',
     'vs_router.agent.unbound_service': 'router',
     'vs_router.agent.update': 'core',
     'vs_router.api': 'core',
@@ -135,6 +162,10 @@ MODULE_PROFILES: dict[str, ModuleProfile] = {
 KNOWN_CROSS_PROFILE_EDGES: dict[tuple[str, str], str] = {
     ('vs_master.accounts', 'vs_router.api.errors'):
         'Master subscriber authentication uses the shared public error contract.',
+    ('vs_master.accounts', 'vs_portal.security'):
+        'Cabinet link tokens are decrypted under the shared portal installation key.',
+    ('vs_master.accounts', 'vs_router.secrets'):
+        'Cabinet link tokens use the shared encrypted-secret helpers.',
     ('vs_master.admin_api', 'vs_portal.security'):
         'Master admin API reads the shared installation secret key for encrypted node credentials.',
     ('vs_master.admin_api', 'vs_router.api.errors'):
@@ -149,6 +180,28 @@ KNOWN_CROSS_PROFILE_EDGES: dict[tuple[str, str], str] = {
         'Master authentication uses the shared public error contract.',
     ('vs_master.bridge', 'vs_router.api.errors'):
         'Master bridge translates shared API error contracts.',
+    ('vs_master.client_api', 'vs_portal.security'):
+        'Client share and challenge tokens are sealed with the shared installation key.',
+    ('vs_master.client_api', 'vs_router.api.errors'):
+        'Native client discovery uses the shared public error contract.',
+    ('vs_master.client_api', 'vs_router.schema'):
+        'Client request bodies reuse the strict shared Pydantic model base.',
+    ('vs_master.client_api', 'vs_router.secrets'):
+        'Client share tokens are encrypted with the shared secret helpers.',
+    ('vs_master.content', 'vs_router.api.errors'):
+        'Master content API returns the shared public error contract for validation and denials.',
+    ('vs_master.content', 'vs_router.schema'):
+        'Content bodies reuse the strict shared Pydantic model base.',
+    ('vs_master.device_bot', 'vs_router.api.errors'):
+        'The device bot maps shared API errors to Telegram replies.',
+    ('vs_master.device_service', 'vs_router.api.errors'):
+        'The master device domain raises the shared public API errors.',
+    ('vs_master.email_recovery', 'vs_portal.security'):
+        'Email proofs are sealed under the shared installation key.',
+    ('vs_master.email_recovery', 'vs_router.api.errors'):
+        'Email recovery uses the shared public error contract.',
+    ('vs_master.email_recovery', 'vs_router.secrets'):
+        'One-use recovery links are encrypted with the shared secret helpers.',
     ('vs_master.exports', 'vs_portal.security'):
         'Master exports decrypt subscriber material with the shared installation key.',
     ('vs_master.exports', 'vs_router.api.errors'):
@@ -159,24 +212,52 @@ KNOWN_CROSS_PROFILE_EDGES: dict[tuple[str, str], str] = {
         'Master exports preserve the shared AmneziaWG parameter order.',
     ('vs_master.exports', 'vs_router.secrets'):
         'Master exports decrypt stored subscriber material for authenticated downloads.',
+    ('vs_master.exports', 'vs_router.generators.vless_uri'):
+        'Device exports build VLESS client URIs with the shared deterministic generator.',
+    ('vs_master.exports', 'vs_router.schema'):
+        'VLESS export builds a shared Inbound shim for URI generation.',
+    ('vs_master.mail', 'vs_portal.security'):
+        'The encrypted transactional outbox uses the shared installation key.',
+    ('vs_master.mail', 'vs_router.secrets'):
+        'Mail bodies and one-use links use the shared encrypted-secret helpers.',
     ('vs_master.models', 'vs_portal.models'):
         'Master reuses portal UTC and Secret column-type helpers.',
     ('vs_master.models', 'vs_router.schema'):
         'Master reuses the shared EncryptedSecret schema type.',
     ('vs_master.portal_api', 'vs_portal.security'):
         'Master portal decrypts node credentials with the shared installation key.',
-    ('vs_master.portal_api', 'vs_router.api.errors'):
-        'Master portal uses the shared public error contract.',
     ('vs_master.portal_api', 'vs_router.secrets'):
         'Master portal decrypts persisted node bridge credentials.',
+    ('vs_master.ruleset_import', 'vs_router.api.errors'):
+        'Rule-set import reports source failures through the shared public error contract.',
+    ('vs_master.rulesets', 'vs_router.api.errors'):
+        'Rule-set normalization raises the shared public API errors.',
+    ('vs_master.rulesets_api', 'vs_router.api.errors'):
+        'Public rule-set serving returns the shared API error contract.',
     ('vs_master.stars', 'vs_portal.security'):
         'The gated Stars test verifies worker key availability without reading node portal state.',
     ('vs_master.stars', 'vs_router.secrets'):
         'The gated Stars test checks stored bridge/device material is decryptable before checkout.',
+    ('vs_master.subscriptions_api', 'vs_portal.security'):
+        'Per-device subscription tokens are sealed with the shared installation key.',
+    ('vs_master.subscriptions_api', 'vs_router.api.errors'):
+        'The subscription API uses the shared public error contract.',
+    ('vs_master.subscriptions_api', 'vs_router.secrets'):
+        'Subscription links are stored encrypted with the shared secret helpers.',
+    ('vs_master.support', 'vs_router.api.errors'):
+        'Support uses the shared public API error contract for journal denials.',
+    ('vs_master.support', 'vs_router.schema'):
+        'Support request bodies reuse the strict shared Pydantic model base.',
+    ('vs_master.telegram_bot', 'vs_router.api.errors'):
+        'The master bot maps shared API errors to operator Telegram replies.',
     ('vs_master.telegram_bot', 'vs_router.schema'):
         'Master bot uses the shared encrypted-secret schema to read its configured token.',
     ('vs_master.telegram_bot', 'vs_router.secrets'):
         'Master bot decrypts its token from master-owned encrypted settings.',
+    ('vs_master.telegram_login', 'vs_portal.security'):
+        'Bot-issued portal codes are verified under the shared installation secret key.',
+    ('vs_master.telegram_login', 'vs_router.api.errors'):
+        'Telegram login uses the shared public error contract for denied or expired codes.',
     ('vs_master.migrate_node', 'vs_portal.models'):
         'Migration reads the node portal schema it copies into the master.',
     ('vs_master.migrate_node', 'vs_router.secrets'):
@@ -199,6 +280,10 @@ KNOWN_CROSS_PROFILE_EDGES: dict[tuple[str, str], str] = {
         'The shared apply pipeline renders DHCP and gates its phase by host capability.',
     ('vs_router.agent.apply', 'vs_router.generators.networkd'):
         'The shared apply pipeline still renders and serializes router interfaces.',
+    ('vs_router.agent.apply', 'vs_router.agent.kernel_module'):
+        'The shared apply reconciles the router-only userspace-AWG kernel-module blacklist.',
+    ('vs_router.agent.apply', 'vs_router.agent.tunnel_policy'):
+        'The shared apply synchronizes router tunnel-exit policy tables on apply and rollback.',
     ('vs_router.agent.apply', 'vs_router.agent.pppoe_apply'):
         'Apply and rollback still own router PPPoE artifact validation and readiness.',
     ('vs_router.agent.apply', 'vs_router.agent.unbound_service'):
@@ -207,6 +292,8 @@ KNOWN_CROSS_PROFILE_EDGES: dict[tuple[str, str], str] = {
         'Shared configuration validation still exercises the DHCP generator.',
     ('vs_router.api.configuration', 'vs_router.generators.networkd'):
         'Shared configuration validation still exercises the interface generator.',
+    ('vs_router.api.host', 'vs_router.master_bridge_bootstrap'):
+        'The host API stores the master bridge token when publishing the panel domain.',
     ('vs_router.agent.boot_restore', 'vs_router.agent.pppoe_apply'):
         'Boot restoration still decodes and restores router PPPoE artifacts.',
     ('vs_router.agent.boot_restore', 'vs_router.agent.unbound_service'):

@@ -15,17 +15,20 @@ import smtplib
 import ssl
 from urllib.parse import urlsplit
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, or_, select, text
 from sqlalchemy.orm import Session
 
 from vs_portal.security import get_secret_key
-from vs_router.secrets import decrypt_secret
-from .models import Account, EmailOutbox, EmailProof, EmailRateLimit
+from vs_router.secrets import decrypt_secret, encrypt_secret
+from .models import (Account, EmailOutbox, EmailProof, EmailRateLimit, PendingRegistration,
+                     TelegramLoginCode)
 
 logger = logging.getLogger(__name__)
+SECURITY_SUBJECT = 'VS Portal account security'
 EMAIL_TTL = timedelta(minutes=30)
 EMAIL_VERIFY_PATH = '/portal/email/confirm'
 EMAIL_RESET_PATH = '/portal/password/reset'
+EMAIL_REGISTER_PATH = '/portal/register/confirm'
 
 
 def normalize_email(value: str) -> str:
@@ -103,11 +106,26 @@ def begin_write(db: Session):
         db.execute(text('BEGIN IMMEDIATE'))
 
 
-def send_mail(config: MailConfig, recipient: str, body: str):
+def encrypt_body(body: str):
+    """Encrypt an outbound support body with the shared installation key."""
+    return encrypt_secret(body, get_secret_key())
+
+
+def decrypt_body(secret):
+    """Decrypt an outbound support body at delivery time, never in the web loop."""
+    return decrypt_secret(secret, get_secret_key())
+
+
+def send_mail(config: MailConfig, recipient: str, body: str,
+              subject: str = SECURITY_SUBJECT):
+    # Subject is caller-controlled only as a fixed constant: never allow a
+    # newline from untrusted text to inject additional headers.
+    if any(char in subject for char in ('\r', '\n')):
+        raise ValueError('invalid mail subject')
     message = EmailMessage()
     message['From'] = config.sender
     message['To'] = recipient
-    message['Subject'] = 'VS Portal account security'
+    message['Subject'] = subject
     message.set_content(body)
     context = ssl.create_default_context()
     if config.security == 'tls':
@@ -131,18 +149,26 @@ def process_email_outbox(engine, *, now=None, limit=20):
 
     A crash leaves a two-minute lease. Retry delay is capped at five minutes;
     expired/rotated/consumed/disabled proofs are suppressed instead of delivered.
+    Unconfirmed signups are removed on expiry, cascading to proof and outbox.
     """
+    current = lambda: now if now is not None else datetime.now(timezone.utc)
+    # Expired signups hold password hashes and encrypted bodies. Reclaim them
+    # even when mail is unconfigured: a broken SMTP setup must not turn into an
+    # unbounded pile of pending registrations. The sweep needs no mail config.
+    with Session(engine) as db:
+        begin_write(db)
+        db.execute(delete(EmailProof).where(EmailProof.expires_at <= current()))
+        db.execute(delete(EmailRateLimit).where(EmailRateLimit.expires_at <= current()))
+        db.execute(delete(PendingRegistration).where(PendingRegistration.expires_at <= current()))
+        db.execute(delete(TelegramLoginCode).where(or_(
+            TelegramLoginCode.expires_at <= current(),
+            TelegramLoginCode.consumed_at.is_not(None))))
+        db.commit()
     try:
         config = load_config()
     except Exception:
         # Disabled/unconfigured mail must not interfere with other worker jobs.
         return
-    current = lambda: now if now is not None else datetime.now(timezone.utc)
-    with Session(engine) as db:
-        begin_write(db)
-        db.execute(delete(EmailProof).where(EmailProof.expires_at <= current()))
-        db.execute(delete(EmailRateLimit).where(EmailRateLimit.expires_at <= current()))
-        db.commit()
     for _ in range(limit):
         timestamp = current()
         with Session(engine) as db:
@@ -153,11 +179,24 @@ def process_email_outbox(engine, *, now=None, limit=20):
             if row is None:
                 return
             proof = db.get(EmailProof, row.token_hash)
-            account = db.get(Account, proof.account_id) if proof else None
-            if (proof is None or account is None or account.status != 'active'
-                    or proof.consumed_at is not None or proof.expires_at <= timestamp
-                    or proof.password_revision != account.password_revision
-                    or (proof.kind == 'reset' and account.email != proof.email)):
+            if proof is None:
+                # A rotated or cleaned-up proof leaves an orphaned outbox row.
+                row.status, row.body_secret = 'suppressed', None
+                db.commit()
+                continue
+            account = db.get(Account, proof.account_id) if proof.account_id is not None else None
+            pending = (db.get(PendingRegistration, proof.pending_id)
+                       if proof.kind == 'register' and proof.pending_id is not None else None)
+            valid = proof.consumed_at is None and proof.expires_at > timestamp
+            if valid and proof.kind == 'register':
+                # The signup has no account yet; its own lifecycle is authoritative.
+                valid = (pending is not None and pending.consumed_at is None
+                         and pending.expires_at > timestamp and pending.email == proof.email)
+            elif valid:
+                valid = (account is not None and account.status == 'active'
+                         and proof.password_revision == account.password_revision
+                         and (proof.kind != 'reset' or account.email == proof.email))
+            if not valid:
                 row.status, row.body_secret = 'suppressed', None
                 db.commit()
                 continue

@@ -127,8 +127,9 @@ def anyio_backend():
 
 
 @pytest.mark.anyio
-async def test_master_bot_registers_then_edits_menu_and_issues_magic_link():
+async def test_master_bot_registers_then_edits_menu_and_issues_standing_link(monkeypatch):
     Bot = import_module('vs_master.telegram_bot').Bot
+    monkeypatch.setenv('VS_ROUTER_SECRET_KEY', Fernet.generate_key().decode())
     engine = make_engine('sqlite://')
     Base.metadata.create_all(engine)
     calls = []
@@ -155,9 +156,11 @@ async def test_master_bot_registers_then_edits_menu_and_issues_magic_link():
         assert calls[1][1]['chat_id'] == 12345
         assert 'Подписка пока не активна' in calls[1][1]['text']
         buttons = calls[3][1]['reply_markup']['inline_keyboard']
+        assert buttons[0][0]['text'] == 'Открыть кабинет'
         link = buttons[0][0]['url']
-        assert link.startswith('https://master.example/login#token=')
-        token = link.partition('token=')[2]
+        assert link.startswith('https://master.example/login#link=')
+        assert '#token=' not in link
+        token = link.partition('link=')[2]
         assert token and token not in calls[3][1]['text']
         assert bot.offset == 3
         with Session(engine) as db:

@@ -11,8 +11,9 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import stars
+from . import stars, support, support_delivery
 from .accounts import portal_link_token, register_telegram
+from . import telegram_login
 from .models import Account, Setting, Subscription, Tariff, make_engine
 from .notifications import claim_notification, due_notifications, finish_notification
 from .device_bot import ACTIONS, DeviceController, error_reply
@@ -124,7 +125,8 @@ class Bot:
             return 'Аккаунт не найден. Отправьте /start.', None
         if view in ('start', 'menu'):
             text = ('Аккаунт зарегистрирован. Подписка пока не активна. '
-                    if created else '') + 'Выберите раздел.'
+                    if created else '') + ('Выберите раздел. '
+                    'Для входа на сайт отправьте /login-code.')
             return text, _menu()
         if view == 'login':
             # A stable link: it stays valid until the user rotates it in the
@@ -146,6 +148,23 @@ class Bot:
                 text = (f'Тариф: {tariff.name if tariff else "неизвестен"}. '
                         f'Истекает: {subscription.expires_at:%d.%m.%Y}.')
         return text, None
+
+    async def login_code(self, token, identity):
+        """Issue a short-lived one-use code privately; never a URL or phone."""
+        try:
+            code = await self._io(telegram_login.issue_code, self.engine, identity, self.clock())
+        except APIError as exc:
+            text = ('Слишком много запросов. Попробуйте позже.' if exc.code == 'auth.rate_limited'
+                    else 'Отправьте /start в личном чате; аккаунт должен быть активен.'
+                    if exc.code == 'auth.forbidden' else 'Сервис временно недоступен.')
+            await self.request(token, 'sendMessage', {'chat_id': identity, 'text': text})
+            return
+        minutes = int(telegram_login.CODE_TTL.total_seconds() // 60)
+        await self.request(token, 'sendMessage', {
+            'chat_id': identity,
+            'text': (f'Код для входа в кабинет: {code}. Он действует {minutes} минут '
+                     'и подходит только один раз. Никому его не сообщайте.'),
+        })
 
     async def device_interaction(self, token, identity, action, argument, update_id,
                                  message_id=None, keyboard=None):
@@ -366,6 +385,38 @@ class Bot:
                     content = message.get('text')
                     if identity is not None and isinstance(content, str):
                         selection = content.strip()
+                        parts = selection.split(maxsplit=1)
+                        if (parts and parts[0] == '/support' and len(parts) == 2
+                                and parts[1].strip()):
+                            # Private chat only, one durable receipt per update_id.
+                            self.pending_names.pop(identity, None)
+                            argument = parts[1].strip()
+                            if argument.startswith('#'):
+                                pieces = argument[1:].split(maxsplit=1)
+                                reference = pieces[0] if pieces else ''
+                                detail = pieces[1] if len(pieces) == 2 else ''
+                                text = await self._io(
+                                    self.support_followup, token.partition(':')[0],
+                                    update_id, identity, reference, detail.strip())
+                            else:
+                                recorded, _ = await self._io(
+                                    support.record_bot_message, self.engine,
+                                    token.partition(':')[0], update_id,
+                                    identity, argument, self.clock())
+                                text = (
+                                    f'Обращение принято. Заявка #{recorded}. '
+                                    f'Продолжить: /support #{recorded} <текст>.'
+                                    if recorded is not None else
+                                    'Сообщение пустое. Напишите текст обращения.')
+                            await self.request(token, 'sendMessage', {
+                                'chat_id': identity, 'text': text})
+                            self.offset = update_id + 1
+                            continue
+                        if selection == '/login-code':
+                            self.pending_names.pop(identity, None)
+                            await self.login_code(token, identity)
+                            self.offset = update_id + 1
+                            continue
                         if selection in ('/paysupport', '/support', '/terms'):
                             self.pending_names.pop(identity, None)
                             text = (
@@ -480,6 +531,59 @@ class Bot:
             await self._io(lambda: finish_notification(self.engine, event_id, claim_token,
                                                        self.clock(), message_id=message_id))
 
+    def support_followup(self, bot_id, update_id, identity, reference, text):
+        """Resolve one ``/support #<ticket> <text>`` attempt, no network I/O."""
+        if (not isinstance(reference, str) or len(reference) > 18
+                or not reference.isascii() or not reference.isdecimal()):
+            return 'Неверный номер заявки. Формат: /support #номер текст.'
+        ticket_id = int(reference)
+        if not text:
+            return f'Напишите текст для заявки #{ticket_id}.'
+        try:
+            recorded, created = support.record_bot_followup(
+                self.engine, bot_id, update_id, ticket_id, identity, text, self.clock())
+        except APIError as exc:
+            if exc.code == 'support.closed':
+                return f'Заявка #{ticket_id} закрыта. Отправьте /support новый текст.'
+            return 'Заявка не найдена. Отправьте /support новый текст.'
+        if recorded is None:
+            return 'Сообщение пустое. Напишите текст обращения.'
+        prefix = 'Дополнение принято.' if created else 'Дополнение уже принято.'
+        return (f'{prefix} Заявка #{recorded}. '
+                f'Продолжить: /support #{recorded} <текст>.')
+
+    async def deliver_support_replies(self, token, *, limit=5):
+        """Send queued operator replies owned by this bot, at least once."""
+        bot_id = token.partition(':')[0]  # exact identity; claim delivery validates it
+        for _ in range(limit):
+            claim = await self._io(lambda: support_delivery.claim_delivery(
+                self.engine, channel='telegram', bot_id=bot_id, now=self.clock()))
+            if claim is None:
+                return
+            claim_token, row_id, destination, secret = claim
+            message_id = None
+            try:
+                body = await self._io(support_delivery.decrypt_body, secret)
+                # Plain text only: no parse_mode, no markup in journal bodies.
+                result = await self.request(token, 'sendMessage',
+                                            {'chat_id': int(destination), 'text': body})
+                chat = result.get('chat') if isinstance(result, dict) else None
+                if (not isinstance(result, dict)
+                        or type(result.get('message_id')) is not int
+                        or result['message_id'] <= 0 or not isinstance(chat, dict)
+                        or type(chat.get('id')) is not int
+                        or chat['id'] != int(destination)
+                        or chat.get('type') != 'private'):
+                    raise ValueError('Telegram returned an invalid support delivery acknowledgement')
+                message_id = result['message_id']
+            except Exception as exc:
+                # HTTP exception text can carry the token-bearing URL, chat ID
+                # or message body; log the exception type only.
+                logger.error('Telegram support delivery failed (%s)', type(exc).__name__)
+            await self._io(lambda: support_delivery.finish_delivery(
+                self.engine, row_id, claim_token, now=self.clock(),
+                delivered=message_id is not None))
+
     async def run(self, token=None, *, sleep=asyncio.sleep):
         while True:
             try:
@@ -490,6 +594,7 @@ class Bot:
                     continue
                 self.public_url = self._public_url(public)
                 await self.deliver_notifications(current)
+                await self.deliver_support_replies(current)
                 await self.poll(current)
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code == 409:

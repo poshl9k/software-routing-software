@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from vs_router.api.errors import APIError
 
+from .mail import normalize_email
 from .models import Account, Audit, MagicLogin, PortalLink, Subscription, Tariff
 
 COOKIE = 'vs_master_portal_session'
@@ -187,7 +188,8 @@ def current_account(request: Request, db: Session = Depends(get_db)):
         entry = state.sessions.get(request.cookies.get(COOKIE))
     account = db.get(Account, entry[0]) if entry else None
     if (account is None or account.status != 'active' or entry is None
-            or len(entry) != 3 or entry[2] != account.password_revision):
+            or len(entry) != 4 or entry[2] != account.password_revision
+            or entry[3] != account.session_revision):
         raise APIError(401, 'auth.required')
     return account
 
@@ -214,36 +216,78 @@ def login(body: Credentials, request: Request, response: Response,
             db.commit()
             raise APIError(429, 'auth.rate_limited')
 
-        accounts = list(db.scalars(select(Account).where(
-            Account.display_name == body.username, Account.status == 'active').order_by(
-                Account.id).limit(2)))
-        if len(accounts) > 1:
+        # An address is a verified login identifier; everything else keeps the
+        # historical display-name path (Telegram and native client:* accounts).
+        try:
+            email = normalize_email(body.username)
+        except ValueError:
+            email = None
+        password = body.password.get_secret_value()
+        if email is not None:
+            accounts = list(db.scalars(select(Account).where(
+                Account.email == email, Account.status == 'active').order_by(
+                    Account.id).limit(2)))
+            matches = []
+            if accounts:
+                if accounts[0].password_hash:
+                    try:
+                        state.hasher.verify(accounts[0].password_hash, password)
+                        matches.append(accounts[0])
+                    except (VerificationError, InvalidHashError):
+                        pass
+            else:
+                # Keep failed lookups as expensive as a real verification.
+                try:
+                    state.hasher.verify(state.dummy_hash, password)
+                except (VerificationError, InvalidHashError):
+                    pass
+        else:
+            # Display names are deliberately non-unique (ADR-0035). A name is
+            # therefore not an identity by itself: disambiguate the candidates
+            # by password instead of locking every holder out with a 409.
+            # Oldest first and bounded, so a later colliding signup can never
+            # displace an established account from its own name.
+            accounts = list(db.scalars(select(Account).where(
+                Account.display_name == body.username, Account.status == 'active').order_by(
+                    Account.id).limit(8)))
+            matches = []
+            for candidate in accounts:
+                if not candidate.password_hash:
+                    continue
+                try:
+                    state.hasher.verify(candidate.password_hash, password)
+                except (VerificationError, InvalidHashError):
+                    continue
+                matches.append(candidate)
+            if not accounts:
+                try:
+                    state.hasher.verify(state.dummy_hash, password)
+                except (VerificationError, InvalidHashError):
+                    pass
+        # Only a genuinely indistinguishable pair (same name *and* password)
+        # stays ambiguous; a colliding registration with another password does
+        # not deny either account its login.
+        if len(matches) > 1:
             _audit(db, body.username, 'portal.login.failure', 'name_ambiguous', state)
             state.failures[key] = (count + 1, deadline)
             db.commit()
             raise APIError(409, 'portal.name_ambiguous')
-        account = accounts[0] if accounts else None
-        password_hash = account.password_hash if account and account.password_hash else state.dummy_hash
-        try:
-            state.hasher.verify(password_hash, body.password.get_secret_value())
-            valid = account is not None and bool(account.password_hash)
-        except (VerificationError, InvalidHashError):
-            valid = False
-        _audit(db, account.id if valid else body.username,
-               'portal.login.success' if valid else 'portal.login.failure', None, state)
-        if not valid:
+        account = matches[0] if matches else None
+        _audit(db, account.id if account else body.username,
+               'portal.login.success' if account else 'portal.login.failure', None, state)
+        if account is None:
             state.failures[key] = (count + 1, deadline)
             db.commit()
             raise APIError(401, 'auth.invalid_credentials')
-        assert account is not None
         state.failures.pop(key, None)
         if state.hasher.check_needs_rehash(account.password_hash):
-            account.password_hash = state.hasher.hash(body.password.get_secret_value())
-        revision = account.password_revision
+            account.password_hash = state.hasher.hash(password)
+        password_revision, session_revision = account.password_revision, account.session_revision
         db.commit()
         state.sessions.pop(request.cookies.get(COOKIE), None)
         token = secrets.token_urlsafe(32)
-        state.sessions[token] = (account.id, state.tick() + TTL, revision)
+        state.sessions[token] = (account.id, state.tick() + TTL,
+                                 password_revision, session_revision)
     response.set_cookie(COOKIE, token, max_age=TTL, httponly=True, secure=True,
                         samesite='lax', path='/')
     return public_account(account)
@@ -273,12 +317,13 @@ def login_magic(body: MagicProof, request: Request, response: Response,
             raise APIError(401, 'auth.invalid_credentials')
         proof.consumed_at = now
         _audit(db, account.id, 'portal.login.magic', None, state)
-        revision = account.password_revision
+        password_revision, session_revision = account.password_revision, account.session_revision
         db.commit()
         state.failures.pop(rate_key, None)
         state.sessions.pop(request.cookies.get(COOKIE), None)
         session = secrets.token_urlsafe(32)
-        state.sessions[session] = (account.id, state.tick() + TTL, revision)
+        state.sessions[session] = (account.id, state.tick() + TTL,
+                                   password_revision, session_revision)
     response.set_cookie(COOKIE, session, max_age=TTL, httponly=True, secure=True,
                         samesite='lax', path='/')
     return public_account(account)
@@ -305,12 +350,13 @@ def login_link(body: LinkProof, request: Request, response: Response,
             raise APIError(401, 'auth.invalid_credentials')
         row.last_used_at = now
         _audit(db, account.id, 'portal.login.link', None, state)
-        revision = account.password_revision
+        password_revision, session_revision = account.password_revision, account.session_revision
         db.commit()
         state.failures.pop(rate_key, None)
         state.sessions.pop(request.cookies.get(COOKIE), None)
         session = secrets.token_urlsafe(32)
-        state.sessions[session] = (account.id, state.tick() + TTL, revision)
+        state.sessions[session] = (account.id, state.tick() + TTL,
+                                   password_revision, session_revision)
     response.set_cookie(COOKIE, session, max_age=TTL, httponly=True, secure=True,
                         samesite='lax', path='/')
     return public_account(account)

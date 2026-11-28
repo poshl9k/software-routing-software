@@ -21,8 +21,9 @@ column-type helpers (`UTCDateTime`, `SecretJSON`), which are shared by import.
 from datetime import datetime
 import os
 
-from sqlalchemy import (JSON, BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, String,
-                        Text, Index, UniqueConstraint, create_engine, event)
+from sqlalchemy import (JSON, BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey,
+                        ForeignKeyConstraint, Integer, String, Text, Index, UniqueConstraint,
+                        create_engine, event, true)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.pool import StaticPool
 
@@ -79,6 +80,10 @@ class Account(Base):
     # Only confirmed addresses live here; pending changes live in EmailProof.
     email: Mapped[str | None] = mapped_column(String(254))
     password_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default='0')
+    # Bumped by a bot code login to revoke browser sessions in every worker.
+    # Deliberately separate from password_revision: email proofs stay bound to
+    # the password revision and must survive a Telegram login.
+    session_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default='0')
     status: Mapped[str] = mapped_column(String(8), nullable=False, default='active')
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
     # Откуда зарегистрирован клиентский аккаунт: для дневного лимита на IP.
@@ -86,17 +91,44 @@ class Account(Base):
 
 
 class EmailProof(Base):
-    """One-use subscriber proof; no plaintext bearer token is stored."""
+    """One-use subscriber proof; no plaintext bearer token is stored.
+
+    A ``register`` proof belongs to a pending registration (no account exists
+    until its address has been confirmed); other kinds belong to an account.
+    """
     __tablename__ = 'master_email_proofs'
     __table_args__ = (
         UniqueConstraint('account_id', 'kind', name='uq_master_email_proof_account_kind'),
-        CheckConstraint("kind IN ('verify', 'reset')", name='ck_master_email_proof_kind'),
+        UniqueConstraint('pending_id', 'kind', name='uq_master_email_proof_pending_kind'),
+        CheckConstraint("kind IN ('verify', 'reset', 'register')", name='ck_master_email_proof_kind'),
     )
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
-    account_id: Mapped[int] = mapped_column(ForeignKey('master_accounts.id', ondelete='CASCADE'), nullable=False)
-    kind: Mapped[str] = mapped_column(String(6), nullable=False)
+    account_id: Mapped[int | None] = mapped_column(
+        ForeignKey('master_accounts.id', ondelete='CASCADE'))
+    pending_id: Mapped[int | None] = mapped_column(
+        ForeignKey('master_registration_pending.id', ondelete='CASCADE'))
+    kind: Mapped[str] = mapped_column(String(8), nullable=False)
     email: Mapped[str] = mapped_column(String(254), nullable=False)
     password_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
+
+class PendingRegistration(Base):
+    """Unverified email+password signup; never a login-capable account.
+
+    ``Account.email`` is written only when a ``register`` proof is confirmed,
+    so an address in this table is not verified and grants no entitlement and
+    no access to paid orders. Expired or consumed rows are removed by the mail
+    worker, cascading to their proof and encrypted outbox row.
+    """
+    __tablename__ = 'master_registration_pending'
+    __table_args__ = (UniqueConstraint('email', name='uq_master_registration_email'),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    email: Mapped[str] = mapped_column(String(254), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     consumed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
@@ -134,6 +166,31 @@ class MagicLogin(Base):
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     account_id: Mapped[int] = mapped_column(ForeignKey('master_accounts.id'), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
+
+class TelegramLoginCode(Base):
+    """One-use human-entered code issued privately by the master bot.
+
+    Eight digits are easy to type, so only a keyed digest is stored: a plain
+    SHA-256 would be trivial to reverse offline if the database leaked. The
+    raw code exists only in the private Telegram message and the one request
+    that consumes it. Issuing a new code rotates the older ones away.
+    """
+    __tablename__ = 'master_telegram_login_codes'
+    __table_args__ = (
+        CheckConstraint('attempts >= 0 AND attempts <= 5', name='ck_master_telegram_code_attempts'),
+        Index('ix_master_telegram_code_account', 'account_id'),
+    )
+    code_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey('master_accounts.id', ondelete='CASCADE'), nullable=False)
+    # Exact verified-link snapshot: a later relink must not carry this code over.
+    linked_chat_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    linked_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default='0')
     consumed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 
@@ -495,6 +552,163 @@ class RuleSet(Base):
     entries: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class ContentDocument(Base):
+    """Identity and the single atomic published pointer for a news/wiki document.
+
+    ``published_revision`` is NULL while the document is a draft; publishing or
+    unpublishing is one column update in one transaction. The composite FK to
+    ``master_content_revisions(slug, revision)`` makes a dangling pointer
+    impossible even if the API is bypassed. No account/CMS link is stored here.
+    """
+    __tablename__ = 'master_content_documents'
+    __table_args__ = (
+        CheckConstraint("kind IN ('news', 'wiki')", name='ck_master_content_kind'),
+        ForeignKeyConstraint(
+            ['slug', 'published_revision'],
+            ['master_content_revisions.slug', 'master_content_revisions.revision'],
+            name='fk_master_content_published'),
+    )
+    slug: Mapped[str] = mapped_column(String(96), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(8), nullable=False)
+    published_revision: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class ContentRevision(Base):
+    """Immutable numbered Markdown revision; the API never edits or deletes rows.
+
+    A correction is a new revision, so history cannot be rewritten by an admin
+    request. ``created_by`` is a plain label, not an account reference.
+    """
+    __tablename__ = 'master_content_revisions'
+    __table_args__ = (
+        UniqueConstraint('slug', 'revision', name='uq_master_content_revision'),
+        CheckConstraint('revision >= 1', name='ck_master_content_revision_number'),
+        Index('ix_master_content_revision_slug', 'slug', 'revision'),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    slug: Mapped[str] = mapped_column(String(96), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    created_by: Mapped[str] = mapped_column(String(16), nullable=False,
+                                           default='admin', server_default='admin')
+
+
+class SupportTicket(Base):
+    """S4a: one support conversation from a guest, cabinet account or bot chat.
+
+    The journal is owned by the master and survives delivery failures: no
+    outbound message is required for a ticket or its first message to exist.
+    A cabinet account link is nullable so the history also survives account
+    deletion; the reply-channel snapshot belongs to the ticket, not to an
+    audit row (audits store only numeric ticket IDs).
+    """
+    __tablename__ = 'master_support_tickets'
+    __table_args__ = (
+        CheckConstraint("source IN ('guest', 'portal', 'telegram')", name='ck_master_support_source'),
+        CheckConstraint("status IN ('open', 'closed')", name='ck_master_support_status'),
+        CheckConstraint("summary IS NULL OR length(summary) <= 200", name='ck_master_support_summary'),
+        Index('ix_master_support_ticket_status', 'status', 'id'),
+        Index('ix_master_support_ticket_account', 'account_id'),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source: Mapped[str] = mapped_column(String(8), nullable=False)
+    status: Mapped[str] = mapped_column(String(8), nullable=False, default='open',
+                                        server_default='open')
+    summary: Mapped[str | None] = mapped_column(String(200))
+    account_id: Mapped[int | None] = mapped_column(
+        ForeignKey('master_accounts.id', ondelete='SET NULL'))
+    reply_email: Mapped[str | None] = mapped_column(String(254))
+    reply_chat_id: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class SupportMessage(Base):
+    """Immutable journal entry; operator replies are appended, never edited.
+
+    ``reply_key`` is the client-owned idempotency key of S4b1. It is nullable so
+    pre-existing user messages and older database rows remain valid.
+    """
+    __tablename__ = 'master_support_messages'
+    __table_args__ = (
+        CheckConstraint("author IN ('user', 'operator')", name='ck_master_support_author'),
+        UniqueConstraint('reply_key', name='uq_master_support_reply_key'),
+        Index('ix_master_support_message_ticket', 'ticket_id', 'id'),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ticket_id: Mapped[int] = mapped_column(
+        ForeignKey('master_support_tickets.id', ondelete='CASCADE'), nullable=False)
+    author: Mapped[str] = mapped_column(String(8), nullable=False, default='user',
+                                        server_default='user')
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    reply_key: Mapped[str | None] = mapped_column(String(128))
+
+
+class SupportDelivery(Base):
+    """S4b1 durable outbox for operator replies, independent of email proofs.
+
+    The message row is the authoritative journal text; the delivery row stores
+    an encrypted copy of the outbound body, a channel destination snapshot and
+    a short lease. A worker claims under the DB lock, sends outside it, and ACKs
+    only if its lease is still current. Telegram rows are queued in this slice
+    but delivered by the next bot-owned slice.
+    """
+    __tablename__ = 'master_support_deliveries'
+    __table_args__ = (
+        CheckConstraint("channel IN ('email', 'telegram')",
+                        name='ck_master_support_delivery_channel'),
+        CheckConstraint("status IN ('pending', 'delivered', 'failed')",
+                        name='ck_master_support_delivery_status'),
+        CheckConstraint('attempts >= 0', name='ck_master_support_delivery_attempts'),
+        UniqueConstraint('message_id', 'channel', name='uq_master_support_delivery_channel'),
+        Index('ix_master_support_delivery_due', 'status', 'next_attempt_at'),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    message_id: Mapped[int] = mapped_column(
+        ForeignKey('master_support_messages.id', ondelete='CASCADE'), nullable=False)
+    channel: Mapped[str] = mapped_column(String(8), nullable=False)
+    status: Mapped[str] = mapped_column(String(12), nullable=False, default='pending',
+                                        server_default='pending')
+    destination: Mapped[str] = mapped_column(String(254), nullable=False)
+    body_secret: Mapped[EncryptedSecret | None] = mapped_column(SecretJSON())
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0,
+                                          server_default='0')
+    claim_token: Mapped[str | None] = mapped_column(String(64))
+    lease_until: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    ack_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    next_attempt_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+
+
+class SupportBotReceipt(Base):
+    """Durable (bot, update_id) receipt: bot replay/restart cannot duplicate intake.
+
+    ``origin`` marks the receipt that first created the ticket. Followups store
+    durable dedup receipts too, but they never grant delivery rights to a bot
+    that did not originate the conversation.
+    """
+    __tablename__ = 'master_support_bot_updates'
+    bot_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    update_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    ticket_id: Mapped[int] = mapped_column(
+        ForeignKey('master_support_tickets.id', ondelete='CASCADE'), nullable=False)
+    received_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    origin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True,
+                                         server_default=true())
+
+
+class SupportRateLimit(Base):
+    """Hashed durable buckets shared by all web workers; no IP header is trusted."""
+    __tablename__ = 'master_support_rate_limits'
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    count: Mapped[int] = mapped_column(Integer, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
 
 
 def make_engine(database_url=None):

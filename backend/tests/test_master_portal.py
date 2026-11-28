@@ -97,7 +97,12 @@ async def master_portal(monkeypatch):
 
 def solve_challenge(challenge: str, difficulty: int) -> str:
     raw = base64.urlsafe_b64decode(challenge + '=' * (-len(challenge) % 4))
-    for nonce in range(1, 4_000_000):
+    # A matching nonce appears once per 2**difficulty hashes on average. Budget
+    # 64x that expectation so a random challenge exhausts the search with
+    # probability (1 - 2**-difficulty)**(64 * 2**difficulty) < e**-64, while
+    # still proving the full production difficulty (never lowered here).
+    max_nonce = 64 * (1 << max(difficulty, 0))
+    for nonce in range(1, max_nonce + 1):
         digest = sha256(raw + str(nonce).encode()).digest()
         zeros = 0
         for byte in digest:

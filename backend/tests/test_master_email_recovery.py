@@ -1,6 +1,7 @@
 """Subscriber-only recovery: real SQLite transactions and HTTP boundaries."""
 import asyncio
 import threading
+import warnings
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -9,11 +10,12 @@ import pytest
 from cryptography.fernet import Fernet
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text
+from sqlalchemy.exc import SAWarning
 from sqlalchemy.orm import Session
 
 from vs_master.accounts import COOKIE, portal_link_token
 from vs_master.app import create_master_app
-from vs_master.models import Account, Audit, Base, EmailRateLimit, Setting, make_engine
+from vs_master.models import Account, Audit, Base, EmailProof, EmailRateLimit, PendingRegistration, Setting, make_engine
 
 NOW = datetime(2026, 11, 22, 12, tzinfo=timezone.utc)
 OLD_PASSWORD = 'original-test-password'
@@ -208,4 +210,36 @@ async def test_worker_runs_mail_even_when_device_processing_fails(monkeypatch):
         await worker_main.serve(object(), interval=1, sleep=sleep)
     assert len(observed) == 2
     assert all(t != main_thread for t in observed)
+
+
+@pytest.mark.anyio
+async def test_register_proof_is_rejected_by_recovery_endpoints_without_null_lookup(rig):
+    """A signup proof has no account; recovery must reject it generically.
+
+    SQLAlchemy currently returns None for ``Session.get(Account, None)`` while
+    warning that this becomes an error in a future release. The proof lookup
+    must never ask for an account that does not exist.
+    """
+    client, engine, _, _ = rig
+    token = 'r' * 40
+    digest = sha256(token.encode()).hexdigest()
+    with Session(engine) as db:
+        pending = PendingRegistration(email='signup@example.org', display_name='Signup',
+                                      password_hash='pending-hash', created_at=NOW,
+                                      expires_at=NOW + timedelta(minutes=30))
+        db.add(pending)
+        db.flush()
+        db.add(EmailProof(token_hash=digest, pending_id=pending.id, kind='register',
+                          email='signup@example.org', password_revision=0,
+                          expires_at=NOW + timedelta(minutes=30)))
+        db.commit()
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always', SAWarning)
+        confirm = await client.post('/api/portal/email/confirm', json={'token': token})
+        reset = await client.post('/api/portal/password/reset', json={
+            'token': token, 'password': NEW_PASSWORD})
+    assert confirm.status_code == reset.status_code == 400, (confirm.text, reset.text)
+    assert confirm.json()['error']['code'] == reset.json()['error']['code'] == 'portal.email_token_invalid'
+    assert not [w for w in caught if 'NULL primary key' in str(w.message)]
 

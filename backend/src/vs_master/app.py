@@ -7,14 +7,16 @@ from fastapi.responses import JSONResponse
 
 from vs_portal.errors import install_errors, nested
 
-from . import (accounts, admin_api, auth, client_api, exports, payments_api, portal_api,
-               rulesets_api, subscriptions_api)
+from . import (accounts, admin_api, auth, client_api, content, exports, host_guard,
+               payments_api, portal_api, rulesets_api, subscriptions_api, support,
+               telegram_login)
 from .models import make_engine
 from . import email_recovery
 
 
-def create_master_app(engine=None, database_url=None, clock=None):
+def create_master_app(engine=None, database_url=None, clock=None, host_roles=None):
     app = FastAPI(title='vs-master', docs_url=None)
+    configured_roles = host_guard.load_host_roles(override=host_roles)
     app.state.engine = engine if engine is not None else make_engine(database_url)
     app.state.auth = auth.AuthState(clock=clock)
     app.state.portal_auth = accounts.AuthState(clock=clock)
@@ -24,11 +26,27 @@ def create_master_app(engine=None, database_url=None, clock=None):
 
     @app.middleware('http')
     async def secure_api(request: Request, call_next):
+        role = None
+        if configured_roles:
+            role, denial = host_guard.gate(request, configured_roles)
+            if denial is not None:
+                return JSONResponse(nested(denial), status_code=404,
+                                    headers=host_guard.NO_STORE)
         if request.method not in {'GET', 'HEAD', 'OPTIONS'}:
             origin = request.headers.get('origin')
-            expected = f'{request.url.scheme}://{request.url.netloc}'
-            if (origin is not None and origin != expected) or \
-                    request.headers.get('sec-fetch-site') == 'cross-site':
+            if configured_roles:
+                allowed_origin = host_guard.origin_allowed(
+                    origin, request_host=request.headers.get('host') or '',
+                    scheme=request.url.scheme, roles=configured_roles, role=role)
+                if not allowed_origin:
+                    return JSONResponse(nested('request.cross_origin'), status_code=403,
+                                        headers=host_guard.NO_STORE)
+            else:
+                expected = f'{request.url.scheme}://{request.url.netloc}'
+                if origin is not None and origin != expected:
+                    return JSONResponse(nested('request.cross_origin'), status_code=403,
+                                        headers={'Cache-Control': 'no-store'})
+            if request.headers.get('sec-fetch-site') == 'cross-site':
                 return JSONResponse(nested('request.cross_origin'), status_code=403,
                                     headers={'Cache-Control': 'no-store'})
         response = await call_next(request)
@@ -38,8 +56,14 @@ def create_master_app(engine=None, database_url=None, clock=None):
 
     app.include_router(auth.router, prefix='/api/admin')
     app.include_router(accounts.router, prefix='/api/portal')
+    app.include_router(telegram_login.router, prefix='/api/portal')
     app.include_router(email_recovery.router, prefix='/api/portal')
     app.include_router(admin_api.router)
+    app.include_router(content.public_router)
+    app.include_router(content.admin_router)
+    app.include_router(support.public_router)
+    app.include_router(support.portal_router)
+    app.include_router(support.admin_router)
     app.include_router(payments_api.router)
     app.include_router(portal_api.router)
     app.include_router(exports.router)
