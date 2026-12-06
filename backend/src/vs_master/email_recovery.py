@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from vs_portal.security import get_secret_key
 from vs_router.api.errors import APIError
 from vs_router.secrets import encrypt_secret
+from . import demo
 from .accounts import COOKIE, Payload, current_account
 from .mail import (EMAIL_REGISTER_PATH, EMAIL_RESET_PATH, EMAIL_TTL, EMAIL_VERIFY_PATH,
                    begin_write, load_config, normalize_email)
@@ -175,6 +176,9 @@ def confirm_registration(body: ProofBody, request: Request):
         db.add(account)
         db.flush()
         proof.consumed_at, pending.consumed_at = now, now
+        # Only a confirmed address may claim the one-time demo, and the claim
+        # has no timer until the subscriber actually creates a first device.
+        demo.claim(db, account, now)
         db.add(Audit(actor=str(account.id), action='portal.register.confirmed', at=now))
         db.commit()
 

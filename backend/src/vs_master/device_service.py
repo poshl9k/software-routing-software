@@ -4,17 +4,19 @@ from sqlalchemy import func, select, text
 from vs_router.api.errors import APIError
 
 from .bridge import BridgeError
+from . import demo
 from .models import Audit, Device, DeviceOp, Node, Setting, Subscription, Tariff
 from .worker import process_op
 
 
 def live_subscription(db, account_id, now):
-    subscription = db.scalar(select(Subscription).where(
-        Subscription.account_id == account_id).order_by(Subscription.id.desc()))
-    if (subscription is None or subscription.status != 'active'
-            or subscription.expires_at <= now):
-        raise APIError(403, 'portal.subscription_expired')
-    tariff = db.get(Tariff, subscription.tariff_id)
+    """Single entitlement gate for bot, portal, exports and client devices."""
+    entitlement, active = demo.entitlement(db, account_id, now, claim_right=True)
+    if not active:
+        code = {'limit': 'demo.exhausted', 'inactive': 'demo.not_eligible'}.get(
+            entitlement['status'], 'portal.subscription_expired')
+        raise APIError(403, code)
+    tariff = db.get(Tariff, entitlement['tariff']['id'])
     if tariff is None:
         raise APIError(403, 'portal.subscription_expired')
     return tariff
@@ -176,6 +178,12 @@ def create_device(db, account, label, *, engine, node_client_factory, device_loc
         raise APIError(409, 'master.no_node_available')
     node = min(candidates, key=lambda item: (-item[0], item[1].id))[1]
     default = db.get(Setting, f'default_tunnel:{node.id}')
+    # The 72h deadline starts here, at the first device, never at signup or
+    # at email/Telegram verification. Serialized by BEGIN IMMEDIATE above.
+    # A paid transition replaces the demo gate entirely: do not reactivate a
+    # consumed grant just because the subscriber can create paid devices.
+    if tariff.kind == 'demo':
+        demo.activate(db, account, now)
     device = Device(account_id=account.id, node_id=node.id,
                     node_subscriber=f's{account.id}', name=None, label=label,
                     tunnel_name=default.value if default and default.value else None,

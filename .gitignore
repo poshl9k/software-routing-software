@@ -2,4 +2,6 @@
 release/
 node_modules/
 dist/
+__pycache__/
+*.pyc
 *.tsbuildinfo

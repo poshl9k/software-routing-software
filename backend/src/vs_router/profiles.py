@@ -44,7 +44,9 @@ MODULE_PROFILES: dict[str, ModuleProfile] = {
     'vs_master.client_api': 'master',
     'vs_master.content': 'master',
     'vs_master.device_bot': 'master',
+    'vs_master.demo': 'master',
     'vs_master.device_service': 'master',
+    'vs_master.downloads': 'master',
     'vs_master.email_recovery': 'master',
     'vs_master.exports': 'master',
     'vs_master.host_guard': 'master',
@@ -182,6 +184,8 @@ KNOWN_CROSS_PROFILE_EDGES: dict[tuple[str, str], str] = {
         'Master bridge translates shared API error contracts.',
     ('vs_master.client_api', 'vs_portal.security'):
         'Client share and challenge tokens are sealed with the shared installation key.',
+    ('vs_master.demo', 'vs_router.api.errors'):
+        'Demo entitlement returns the shared typed API error contract.',
     ('vs_master.client_api', 'vs_router.api.errors'):
         'Native client discovery uses the shared public error contract.',
     ('vs_master.client_api', 'vs_router.schema'):
@@ -198,6 +202,10 @@ KNOWN_CROSS_PROFILE_EDGES: dict[tuple[str, str], str] = {
         'The master device domain raises the shared public API errors.',
     ('vs_master.email_recovery', 'vs_portal.security'):
         'Email proofs are sealed under the shared installation key.',
+    ('vs_master.downloads', 'vs_router.api.errors'):
+        'Release/image upload denials use the shared public API error contract.',
+    ('vs_master.downloads', 'vs_router.schema'):
+        'Operator confirmation bodies reuse the strict shared Pydantic model base.',
     ('vs_master.email_recovery', 'vs_router.api.errors'):
         'Email recovery uses the shared public error contract.',
     ('vs_master.email_recovery', 'vs_router.secrets'):

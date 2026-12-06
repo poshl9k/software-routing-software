@@ -42,8 +42,9 @@ def test_retry_migration_preserves_original_order_and_related_event(tmp_path, mo
                 (id, name, device_limit, term_days, created_at)
                 VALUES (3, 'Super', 50, 30, '2026-11-09')"""))
             db.flush()
-            db.add(Subscription(id=1, account_id=1, tariff_id=3,
-                                expires_at=now + timedelta(days=30)))
+            db.execute(text("""INSERT INTO master_subscriptions
+                (id, account_id, tariff_id, expires_at, status, updated_at, notification_revision)
+                VALUES (1, 1, 3, '2026-12-09 00:00:00', 'active', '2026-11-09 00:00:00', 0)"""))
             db.add(PaymentReceipt(telegram_charge_id='synthetic-unmatched', payer_chat_id='100',
                                   currency='XTR', amount=1, payload_hash='b' * 64))
             db.flush()
@@ -53,6 +54,13 @@ def test_retry_migration_preserves_original_order_and_related_event(tmp_path, mo
                                      order_id=1, payer_chat_id='100', currency='XTR', amount=1,
                                      payload_hash='b' * 64, status='unmatched', received_at=now))
             db.commit()
+        command.upgrade(config, '0027_master_release_uploads')
+        # Historical rows exist, so 0028 needs the explicit audited answer;
+        # only the seeded tariff named Demo is a legacy Demo in this fixture.
+        with engine.connect() as connection:
+            demo_id = connection.scalar(text(
+                "SELECT id FROM master_tariffs WHERE name = 'Demo'"))
+        monkeypatch.setenv('VS_MASTER_LEGACY_DEMO_TARIFF_IDS', str(demo_id))
         command.upgrade(config, 'head')
         with engine.connect() as db:
             assert db.scalar(text('SELECT version_num FROM alembic_version')) == ScriptDirectory.from_config(config).get_current_head()
@@ -79,8 +87,9 @@ def test_retry_history_blocks_downgrade_but_old_order_remains(tmp_path, monkeypa
             db.add_all([Account(id=1, display_name='Synthetic', telegram_chat_id='100', password_hash='x'),
                         Tariff(id=3, name='Super', device_limit=50, term_days=30)])
             db.flush()
-            db.add(Subscription(id=1, account_id=1, tariff_id=3,
-                                expires_at=now + timedelta(days=30)))
+            db.execute(text("""INSERT INTO master_subscriptions
+                (id, account_id, tariff_id, expires_at, status, updated_at, notification_revision)
+                VALUES (1, 1, 3, '2026-12-09 00:00:00', 'active', '2026-11-09 00:00:00', 0)"""))
             db.flush()
             db.add(_order(now, 'super-30d-1xtr-v1', 'a'))
             db.add(_order(now + timedelta(minutes=11), 'super-30d-1xtr-retry-v1', 'b'))

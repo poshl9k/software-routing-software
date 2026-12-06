@@ -110,6 +110,8 @@ def path_roles(path):
             return ADMIN_ONLY
         if path == '/api/content' or path.startswith('/api/content/'):
             return PUBLIC_ONLY  # published content: site only, never admin CRUD
+        if path == '/api/downloads' or path.startswith('/api/downloads/'):
+            return PUBLIC_ONLY  # published releases/images; admin upload is /api/master-admin
         if path == '/api/support' or path.startswith('/api/support/'):
             return PUBLIC_ONLY  # S4a guest form: site only, never account/admin CRUD
         if path.startswith('/api/rulesets/'):

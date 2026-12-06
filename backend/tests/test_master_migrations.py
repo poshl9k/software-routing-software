@@ -175,6 +175,13 @@ def test_subscription_notifications_upgrade_preserves_prior_rows_and_guards_down
             connection.execute(text("INSERT INTO master_subscriptions (id, account_id, tariff_id, "
                                     "expires_at, status, updated_at) VALUES "
                                     "(1, 1, 1, '2026-12-08', 'active', '2026-11-08')"))
+        command.upgrade(config, '0027_master_release_uploads')
+        # The seeded tariff named Demo is the only legacy Demo here; the prior
+        # subscriber belongs to a paid tariff. Supply the audited answer.
+        with engine.connect() as connection:
+            demo_id = connection.scalar(text(
+                "SELECT id FROM master_tariffs WHERE name = 'Demo'"))
+        monkeypatch.setenv('VS_MASTER_LEGACY_DEMO_TARIFF_IDS', str(demo_id))
         command.upgrade(config, 'head')
         from alembic.script import ScriptDirectory
         head = ScriptDirectory.from_config(config).get_current_head()

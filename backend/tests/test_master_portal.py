@@ -81,8 +81,8 @@ async def master_portal(monkeypatch):
                      enabled=True, state='ok', active_peers=0, created_at=NOW)
         db.add_all([tariff, account, node1, node2])
         db.flush()
-        db.add(Tariff(name='Demo', device_limit=1, term_days=7,
-                      daily_traffic_limit_mb=500, created_at=NOW))
+        db.add(Tariff(name='Demo', kind='demo', device_limit=1, term_days=7,
+                      daily_traffic_limit_mb=None, created_at=NOW))
         db.add(Subscription(account_id=account.id, tariff_id=tariff.id,
                             expires_at=NOW + timedelta(days=30), status='active',
                             updated_at=NOW))
@@ -802,15 +802,14 @@ async def test_native_client_registers_with_one_time_invite(master_portal):
     body = registered.json()
     assert body['account']['display_name'] == 'Новый'
     assert body['account']['id'] != ids['account']
-    assert body['subscription']['status'] == 'active'
-    assert body['subscription']['tariff']['name'] == 'Demo'
-    assert body['subscription']['tariff']['daily_traffic_limit_mb'] == 500
+    # A synthetic client registration confirms neither email nor Telegram:
+    # no demo and no device until one of those proofs is supplied (S2a).
+    assert body['subscription']['status'] == 'inactive'
     assert body['token']
 
-    # Токен сразу работает для discovery: демо-тариф уже выдан.
     discovery = await client.post('/api/client/subscriptions', json={'token': body['token']})
     assert discovery.status_code == 200
-    assert discovery.json()['subscription']['status'] == 'active'
+    assert discovery.json()['subscription']['status'] == 'inactive'
     assert discovery.json()['profiles'] == []
     assert (await client.post('/api/portal/login/link',
                               json={'token': body['token']})).status_code == 200
@@ -833,13 +832,17 @@ async def test_open_registration_without_invite_or_telegram(master_portal):
     body = response.json()
     assert body['account']['id'] != ids['account']
     assert body['account']['display_name'] == 'Самoreg'
-    assert body['subscription']['status'] == 'active'
-    assert body['subscription']['tariff']['name'] == 'Demo'
+    assert body['subscription']['status'] == 'inactive'
     assert body['token']
 
     discovery = await client.post('/api/client/subscriptions', json={'token': body['token']})
     assert discovery.status_code == 200
     assert discovery.json()['account']['display_name'] == 'Самoreg'
+    assert discovery.json()['subscription']['status'] == 'inactive'
+    with Session(engine) as db:
+        from vs_master.models import Subscription as _Sub
+        assert db.scalar(select(_Sub).where(
+            _Sub.account_id == body['account']['id'])) is None
     with Session(engine) as db:
         account = db.get(Account, body['account']['id'])
         assert account is not None
@@ -906,12 +909,28 @@ async def test_payment_checkout_is_configurable_but_no_aggregator_yet(master_por
                                'provider': 'later'}
 
 
+async def claim_demo_for_account(engine, client, account_id, token, email):
+    """Simulate a confirmed address, then claim through real discovery."""
+    with Session(engine) as db:
+        account = db.get(Account, account_id)
+        account.email = email
+        db.commit()
+    response = await client.post('/api/client/subscriptions', json={'token': token})
+    assert response.status_code == 200
+    assert response.json()['subscription']['status'] == 'active'
+    assert response.json()['subscription']['tariff']['name'] == 'Demo'
+    return response
+
+
+
 async def test_client_creates_device_and_then_sees_a_profile(master_portal):
     client, engine, _, _, _, _, _, _, _ = master_portal
     registered = await client.post('/api/client/register',
                                    json={'display_name': 'Сам', **await proof(client)})
     assert registered.status_code == 200, registered.text
     token = registered.json()['token']
+    await claim_demo_for_account(engine, client, registered.json()['account']['id'], token,
+                                 'samoreg@example.test')
 
     created = await client.post('/api/client/devices',
                                 json={'token': token, 'label': 'Телефон'})
@@ -932,6 +951,8 @@ async def test_demo_tariff_allows_only_one_device(master_portal):
                                    json={'display_name': 'Демо', **await proof(client)})
     assert registered.status_code == 200, registered.text
     token = registered.json()['token']
+    await claim_demo_for_account(engine, client, registered.json()['account']['id'], token,
+                                 'demo@example.test')
     assert (await client.post('/api/client/devices',
                               json={'token': token, 'label': 'Первый'})).status_code in (200, 202)
     second = await client.post('/api/client/devices',
@@ -947,6 +968,7 @@ async def test_demo_cannot_share_but_paid_can_join_with_scoped_token(master_port
     assert registered.status_code == 200, registered.text
     token = registered.json()['token']
     account_id = registered.json()['account']['id']
+    await claim_demo_for_account(engine, client, account_id, token, 'owner@example.test')
 
     denied = await client.post('/api/client/share', json={'token': token})
     assert denied.status_code == 403
@@ -956,9 +978,13 @@ async def test_demo_cannot_share_but_paid_can_join_with_scoped_token(master_port
         paid = Tariff(name='Paid', device_limit=5, term_days=30, created_at=NOW)
         db.add(paid)
         db.flush()
+        # An eligible demo has no timer and no subscription row yet; an
+        # explicit paid grant is a separate row and takes precedence.
         sub = db.scalar(select(Subscription).where(Subscription.account_id == account_id))
-        assert sub is not None
-        sub.tariff_id = paid.id
+        assert sub is None
+        db.add(Subscription(account_id=account_id, tariff_id=paid.id, kind='paid',
+                            expires_at=NOW + timedelta(days=30), status='active',
+                            updated_at=NOW))
         db.commit()
 
     assert (await client.post('/api/client/devices',

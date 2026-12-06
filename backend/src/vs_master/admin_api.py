@@ -17,7 +17,7 @@ from vs_router.api.errors import APIError
 from vs_router.schema import Model
 from vs_router.secrets import decrypt_secret, encrypt_secret
 
-from . import exports, ruleset_import, rulesets
+from . import demo as demo_domain, exports, ruleset_import, rulesets
 from .accounts import portal_link_token
 from .auth import current_admin
 from .bridge import BridgeClient, BridgeError
@@ -461,8 +461,10 @@ def subscription_view(row, tariff):
 
 
 def _subscription(db, account_id):
+    # The newest row is the current grant; older demo/paid rows are history
+    # and must not be rewritten by a renewal (O5).
     return db.scalar(select(Subscription).where(Subscription.account_id == account_id)
-                     .order_by(Subscription.id))
+                     .order_by(Subscription.id.desc()))
 
 
 def subscriber_view(db, account, *, devices=False):
@@ -618,6 +620,10 @@ def put_subscription(account_id: int, body: SubscriptionBody, request: Request,
     begin_write(db)
     get_account(db, account_id)
     tariff = get_tariff(db, body.tariff_id)
+    if tariff.kind == 'demo':
+        # A free one-time demo follows its own eligibility/claim rules; an
+        # admin form must not mint a second one by choosing a tariff name.
+        raise APIError(422, 'demo.admin_grant_not_allowed')
     row = _subscription(db, account_id)
     timestamp = now(request)
     previous = (row.tariff_id, row.expires_at, row.status) if row is not None else None
@@ -644,6 +650,7 @@ def put_subscription(account_id: int, body: SubscriptionBody, request: Request,
         except OverflowError:
             raise APIError(422, 'master.subscription_term_invalid') from None
         row.tariff_id = tariff.id
+        row.kind = 'paid'  # explicit admin paid grant; never inherit a demo marker
         row.status = 'active' if row.expires_at > timestamp else 'expired'
         row.updated_at = timestamp
         action = 'subscription.renew' if body.days is not None else 'subscription.update'
@@ -654,6 +661,10 @@ def put_subscription(account_id: int, body: SubscriptionBody, request: Request,
             enqueue_subscription(db, row, 'active', timestamp)
     if previous is not None and previous[2] == 'active' and row.status == 'expired':
         enqueue_subscription(db, row, 'expired', timestamp)
+    # Consume an already-issued demo right in THIS write transaction.
+    # The compare/update leaves an eligible (unstarted) right alone, and
+    # the paid grant covers existing peers, so no device is deactivated.
+    demo_domain.consume_for_paid(db, account_id, timestamp)
     audit(db, action, str(account_id), timestamp)
     db.commit()
     return subscription_view(row, tariff)

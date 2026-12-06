@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from vs_portal.security import get_secret_key
 from vs_router.secrets import decrypt_secret, encrypt_secret
 
+from . import demo
 from .bridge import BridgeClient, BridgeError
 from .models import (Account, Audit, Device, DeviceOp, Node, Setting, Subscription, Tariff,
                      TrafficUsage, utcnow)
@@ -110,10 +111,17 @@ def _entitlement(db, account_id, now):
     account = db.get(Account, account_id)
     if subscription is None or account is None:
         raise BridgeError(403, 'portal.subscription_expired')
-    active = (account.status == 'active' and subscription.status == 'active'
-              and subscription.expires_at > now)
-    value = {'status': 'active' if active else 'expired',
-             'expires_at': subscription.expires_at.isoformat()}
+    if subscription.kind == 'demo':
+        # Demo is terminal: an exhausted grant must never be renewed by the
+        # ordinary expiry/renewal reconciliation below.
+        view, active = demo.entitlement(db, account_id, now)
+        value = {'status': 'active' if active else 'expired',
+                 'expires_at': (view['expires_at'] or subscription.expires_at).isoformat()}
+    else:
+        active = (account.status == 'active' and subscription.status == 'active'
+                  and subscription.expires_at > now)
+        value = {'status': 'active' if active else 'expired',
+                 'expires_at': subscription.expires_at.isoformat()}
     setting = db.get(Setting, f'bridge_entitlement:{account_id}')
     previous = json.loads(setting.value) if setting is not None else {}
     if all(previous.get(k) == v for k, v in value.items()):
@@ -231,7 +239,11 @@ def _process_op(engine, node_client_factory, op_id, now):
                 elif op.op == 'deactivate':
                     device.status = 'inactive'
             op.status = 'applied'
-            marker = op.detail if isinstance(op.detail, str) and op.detail.startswith('daily_limit_') else None
+            # Keep both the daily-quota marker and the terminal demo marker:
+            # the reactivator must distinguish automatic enforcement from a
+            # user's manual block.
+            marker = op.detail if isinstance(op.detail, str) and (
+                op.detail.startswith('daily_limit_') or op.detail.startswith('demo_')) else None
             op.detail = 'renewed' if renewing else marker
             op.applied_at = now
             db.add(Audit(actor=_actor(account), action=f'device.{op.op}.applied',
@@ -298,6 +310,10 @@ def _daily_limit(db, account_id, now):
     if (subscription is None or subscription.status != 'active'
             or subscription.expires_at <= now):
         return None
+    if subscription.kind != 'paid':
+        # Demo has one terminal account-wide cap (3 GiB); the daily quota and
+        # its next-UTC-day reactivation belong to paid tariffs only.
+        return None
     tariff = db.get(Tariff, subscription.tariff_id)
     return tariff.daily_traffic_limit_mb if tariff is not None else None
 
@@ -338,16 +354,31 @@ def sync_traffic_usage(db, node, tunnels, now):
     devices = list(db.scalars(select(Device).where(
         Device.node_id == node.id, Device.status != 'removed',
         Device.public_key.is_not(None))))
+    demo_accounts = set()
     for device in devices:
         limit = _daily_limit(db, device.account_id, now)
+        if limit is None:
+            grant = db.get(demo.DemoGrant, device.account_id)
+            if grant is not None and grant.state == 'active':
+                demo_accounts.add(device.account_id)
         row = db.scalar(select(TrafficUsage).where(
             TrafficUsage.device_id == device.id, TrafficUsage.day == now.date()))
         current = counters.get(device.public_key)
         if current is not None:
             rx, tx = current
             if row is None:
+                # New UTC day: carry the last persisted cumulative baseline
+                # forward so traffic seen at the first poll of the new day is
+                # charged once instead of silently forgiven. A counter drop
+                # (peer recreated) is a new baseline, never a negative delta.
+                previous = db.scalar(select(TrafficUsage).where(
+                    TrafficUsage.device_id == device.id, TrafficUsage.day < now.date()
+                ).order_by(TrafficUsage.day.desc()))
+                base_rx = previous.rx_total if previous is not None else rx
+                base_tx = previous.tx_total if previous is not None else tx
+                delta = max(0, rx - base_rx) + max(0, tx - base_tx)
                 row = TrafficUsage(account_id=device.account_id, device_id=device.id,
-                                   day=now.date(), bytes=0, rx_total=rx, tx_total=tx,
+                                   day=now.date(), bytes=delta, rx_total=rx, tx_total=tx,
                                    updated_at=now)
                 db.add(row)
             else:
@@ -372,6 +403,10 @@ def sync_traffic_usage(db, node, tunnels, now):
                 db.add(DeviceOp(account_id=device.account_id, node_id=device.node_id,
                                 device_id=device.id, op='activate', status='pending',
                                 detail=LIMIT_ACTIVATE, created_at=now))
+    for account_id in demo_accounts:
+        # Soft enforcement: the cap/TTL is noticed on the next telemetry poll,
+        # and a spent demo is never restored by a later UTC day.
+        demo.entitlement(db, account_id, now)
     db.commit()
 
 
@@ -382,6 +417,11 @@ def process_pending(engine, node_client_factory=None, now=None):
         if db.get_bind().dialect.name == 'sqlite':
             db.execute(text('BEGIN IMMEDIATE'))
         for subscription in db.scalars(select(Subscription).order_by(Subscription.id)).all():
+            if subscription.kind == 'demo':
+                # Only the demo domain may move this grant; no renewal, no
+                # midnight resurrection of a consumed one-time right.
+                demo.entitlement(db, subscription.account_id, now)
+                continue
             if subscription.status == 'active' and subscription.expires_at <= now:
                 subscription.status = 'expired'
                 subscription.updated_at = now

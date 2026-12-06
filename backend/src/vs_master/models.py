@@ -283,9 +283,14 @@ class Tariff(Base):
     __table_args__ = (CheckConstraint('device_limit >= 1', name='ck_master_tariff_device_limit'),
                       CheckConstraint('term_days >= 1', name='ck_master_tariff_term_days'),
                       CheckConstraint('daily_traffic_limit_mb IS NULL OR daily_traffic_limit_mb >= 1',
-                                      name='ck_master_tariff_daily_traffic'))
+                                      name='ck_master_tariff_daily_traffic'),
+                      CheckConstraint("kind IN ('paid', 'demo')", name='ck_master_tariff_kind'))
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    # Explicit, durable product identity. A tariff rename must not turn a paid
+    # plan into a demo or vice versa (D6/O5).
+    kind: Mapped[str] = mapped_column(String(8), nullable=False, default='paid',
+                                      server_default='paid')
     device_limit: Mapped[int] = mapped_column(Integer, nullable=False)
     term_days: Mapped[int] = mapped_column(Integer, nullable=False)
     daily_traffic_limit_mb: Mapped[int | None] = mapped_column(Integer)
@@ -296,10 +301,16 @@ class Tariff(Base):
 class Subscription(Base):
     """Access grant belonging to the ACCOUNT; may cover devices on several nodes (D6)."""
     __tablename__ = 'master_subscriptions'
-    __table_args__ = (CheckConstraint("status IN ('active', 'expired')", name='ck_master_subscription_status'),)
+    __table_args__ = (CheckConstraint("status IN ('active', 'expired')", name='ck_master_subscription_status'),
+                      CheckConstraint("kind IN ('paid', 'demo', 'legacy_demo')",
+                                      name='ck_master_subscription_kind'))
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     account_id: Mapped[int] = mapped_column(ForeignKey('master_accounts.id'), nullable=False)
     tariff_id: Mapped[int] = mapped_column(ForeignKey('master_tariffs.id'), nullable=False)
+    # Stamped at grant time. 'legacy_demo' rows are annulled history: they
+    # neither entitle nor renew, but they consume the one-time demo right.
+    kind: Mapped[str] = mapped_column(String(12), nullable=False, default='paid',
+                                      server_default='paid')
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     status: Mapped[str] = mapped_column(String(8), nullable=False, default='active')
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
@@ -448,6 +459,34 @@ class TrafficUsage(Base):
     # Последние кумулятивные счётчики туннеля: дельта за день считается из них.
     rx_total: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     tx_total: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class DemoGrant(Base):
+    """S2a: durable, one-per-account Demo right (D6/O5).
+
+    ``eligible`` means the right was claimed but no device exists yet, so there
+    is deliberately NO deadline. ``active`` starts its 72h timer at the first
+    device; ``exhausted``/``legacy`` are terminal and survive deletion of the
+    device, expiry, a paid transition or a future account merge. Older Demo
+    subscriptions are marked ``legacy`` by migration 0028 without deleting any
+    subscription or traffic history.
+    """
+    __tablename__ = 'master_demo_grants'
+    __table_args__ = (
+        CheckConstraint("state IN ('eligible', 'active', 'exhausted', 'legacy')",
+                        name='ck_master_demo_state'),
+        CheckConstraint("reason IS NULL OR reason IN ('time', 'bytes')",
+                        name='ck_master_demo_reason'),
+    )
+    account_id: Mapped[int] = mapped_column(
+        ForeignKey('master_accounts.id', ondelete='CASCADE'), primary_key=True)
+    state: Mapped[str] = mapped_column(String(10), nullable=False, default='eligible',
+                                       server_default='eligible')
+    reason: Mapped[str | None] = mapped_column(String(8))
+    claimed_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+    first_device_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
 
 
@@ -710,6 +749,93 @@ class SupportRateLimit(Base):
     count: Mapped[int] = mapped_column(Integer, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
 
+
+class DownloadRelease(Base):
+    """S3b: one manually uploaded installer, immutable once stored.
+
+    Bytes live outside the app tree; the database holds identity, the server
+    computed SHA-256 and the operator's explicit confirmations. A digest is
+    NOT a signature: publication requires a separate human signature/provenance
+    confirmation with an external reference.
+    """
+    __tablename__ = 'master_download_releases'
+    __table_args__ = (
+        CheckConstraint("platform IN ('android', 'linux', 'windows', 'darwin')",
+                        name='ck_download_release_platform'),
+        CheckConstraint('size_bytes > 0', name='ck_download_release_size'),
+        CheckConstraint('signature_at IS NULL OR provenance_url IS NOT NULL',
+                        name='ck_download_release_provenance'),
+        UniqueConstraint('platform', 'id', name='uq_download_release_platform_id'),
+        UniqueConstraint('storage_key', name='uq_download_release_storage_key'),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    platform: Mapped[str] = mapped_column(String(16), nullable=False)
+    version: Mapped[str] = mapped_column(String(64), nullable=False)
+    filename: Mapped[str] = mapped_column(String(128), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    media_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    github_url: Mapped[str | None] = mapped_column(String(2048))
+    provenance_url: Mapped[str | None] = mapped_column(String(2048))
+    tested_by: Mapped[str | None] = mapped_column(String(64))
+    tested_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    signature_by: Mapped[str | None] = mapped_column(String(64))
+    signature_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    created_by: Mapped[str] = mapped_column(String(64), nullable=False,
+                                           default='admin', server_default='admin')
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False,
+                                                default=utcnow)
+
+
+class DownloadPlatform(Base):
+    """D11/D12: one independent pair of pointers per platform.
+
+    Publishing moves ``previous`` to the old ``current`` and installs the new
+    release as ``current`` in one transaction. The composite FKs make a
+    dangling pointer or a cross-platform release impossible; older files stay
+    on disk but are no longer served.
+    """
+    __tablename__ = 'master_download_platforms'
+    __table_args__ = (
+        CheckConstraint('current_release_id IS NOT NULL OR previous_release_id IS NULL',
+                        name='ck_download_platform_pointer'),
+        ForeignKeyConstraint(
+            ['platform', 'current_release_id'],
+            ['master_download_releases.platform', 'master_download_releases.id'],
+            name='fk_download_platform_current'),
+        ForeignKeyConstraint(
+            ['platform', 'previous_release_id'],
+            ['master_download_releases.platform', 'master_download_releases.id'],
+            name='fk_download_platform_previous'),
+    )
+    platform: Mapped[str] = mapped_column(String(16), primary_key=True)
+    current_release_id: Mapped[int | None] = mapped_column(Integer)
+    previous_release_id: Mapped[int | None] = mapped_column(Integer)
+
+
+class MediaImage(Base):
+    """S3b: validated raster asset for news/wiki; publish is a column update."""
+    __tablename__ = 'master_media_images'
+    __table_args__ = (
+        CheckConstraint("media_type IN ('image/png', 'image/jpeg', 'image/webp')",
+                        name='ck_media_image_type'),
+        CheckConstraint('size_bytes > 0', name='ck_media_image_size'),
+        UniqueConstraint('storage_key', name='uq_media_image_storage_key'),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    filename: Mapped[str] = mapped_column(String(128), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    media_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    width: Mapped[int] = mapped_column(Integer, nullable=False)
+    height: Mapped[int] = mapped_column(Integer, nullable=False)
+    published_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    created_by: Mapped[str] = mapped_column(String(64), nullable=False,
+                                           default='admin', server_default='admin')
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False,
+                                                default=utcnow)
 
 def make_engine(database_url=None):
     url = database_url or os.environ.get('VS_MASTER_DATABASE_URL', 'sqlite:///vs-master.db')

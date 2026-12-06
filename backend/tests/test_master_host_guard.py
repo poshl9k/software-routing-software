@@ -227,6 +227,8 @@ def test_registered_route_map_is_explicitly_classified(monkeypatch):
             return {'admin'}
         if path == '/api/content' or path.startswith('/api/content/'):
             return {'public'}  # S3a published content, site only
+        if path == '/api/downloads' or path.startswith('/api/downloads/'):
+            return {'public'}  # S3b published releases/images, site only
         if path.startswith('/api/support/'):
             return {'public'}  # S4a guest intake, site only
         if path.startswith(('/api/rulesets/', '/api/client/')):
@@ -260,6 +262,11 @@ def test_registered_route_map_is_explicitly_classified(monkeypatch):
     assert classified['/api/master-admin/payments/reconciliation'] == {'admin'}
     assert classified['/api/content/{kind}'] == {'public'}
     assert classified['/api/content/{kind}/{slug}'] == {'public'}
+    assert classified['/api/downloads'] == {'public'}
+    assert classified['/api/downloads/releases/{release_id}'] == {'public'}
+    assert classified['/api/downloads/images/{image_id}'] == {'public'}
+    assert classified['/api/master-admin/releases'] == {'admin'}
+    assert classified['/api/master-admin/images'] == {'admin'}
     assert classified['/api/master-admin/content/documents'] == {'admin'}
     assert classified['/api/portal/login'] == {'public', 'portal'}
     assert classified['/api/portal/devices/{identity}/export'] == {'public', 'portal'}
@@ -384,6 +391,10 @@ def test_path_roles_classifies_concrete_request_paths():
     assert path_roles('/api/client/join') == {'public', 'portal'}
     assert path_roles('/api/content/news') == {'public'}
     assert path_roles('/api/content/news/some-slug') == {'public'}
+    assert path_roles('/api/downloads') == {'public'}
+    assert path_roles('/api/downloads/releases/7') == {'public'}
+    assert path_roles('/api/downloads/images/7') == {'public'}
+    assert path_roles('/api/master-admin/releases/7/publish') == {'admin'}
     assert path_roles('/api/support/guest') == {'public'}
     assert path_roles('/api/portal/support/tickets') == {'portal'}
     assert path_roles('/api/master-admin/support/tickets/1') == {'admin'}

@@ -16,7 +16,7 @@ from hashlib import sha256
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import ConfigDict, Field, SecretStr
-from sqlalchemy import func, select, text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from vs_portal.security import get_secret_key
@@ -24,11 +24,11 @@ from vs_router.api.errors import APIError
 from vs_router.schema import Model
 from vs_router.secrets import decrypt_secret, encrypt_secret
 
+from . import demo
 from .accounts import LOGIN_WINDOW, get_db, portal_link_token
 from .device_service import create_device as create_device_record
 from .models import (Account, Audit, ClientChallenge, ClientInvite, ClientShare, Device,
-                     DeviceSubscription, PortalLink, RegistrationDevice, ScopedLink, Setting,
-                     Subscription, Tariff, TrafficUsage)
+                     DeviceSubscription, PortalLink, RegistrationDevice, ScopedLink, Setting)
 from .portal_api import _context
 from .subscriptions_api import _store, _token_of, _view
 
@@ -50,7 +50,7 @@ class JoinBody(Model):
 
 SHARE_TTL = timedelta(hours=24)
 SHARE_MAX_USES = 5
-DEMO_TARIFF = 'Demo'
+
 
 
 def _resolve_link(db, token: str):
@@ -77,7 +77,7 @@ def client_share(body: LinkProof, request: Request, db: Session = Depends(get_db
     if scoped is not None:
         raise APIError(403, 'client.share_not_allowed')
     entitlement, active = _entitlement(db, account.id, request.app.state.portal_auth.now())
-    if not active or (entitlement['tariff'] or {}).get('name') == DEMO_TARIFF:
+    if not active or entitlement['kind'] != 'paid':
         raise APIError(403, 'client.share_not_allowed')
     raw = secrets.token_urlsafe(18)
     now = request.app.state.portal_auth.now()
@@ -173,8 +173,9 @@ def register_client(body: RegisterBody, request: Request,
 
     Защита от массовых аккаунтов: одноразовый proof-of-work вызов, не более
     трёх регистраций с одного устройства в сутки (локальный ID хешируется
-    серверным секретом; IP не используется) и общий rate limit. Демо-тариф
-    выдаётся автоматически; платный тариф подключается отдельно.
+    серверным секретом; IP не используется) и общий rate limit. Регистрация из
+    синтетического клиентского аккаунта НЕ выдаёт демо и не подтверждает email:
+    демо выдаётся один раз после подтверждённой почты или привязанного Telegram.
     """
     state = request.app.state.portal_auth
     address = request.client.host if request.client else 'unknown'
@@ -242,14 +243,6 @@ def register_client(body: RegisterBody, request: Request,
             invite.used_at = now
             invite.account_id = account.id
         subscription_view = {'status': 'inactive'}
-        demo = db.scalar(select(Tariff).where(Tariff.name == 'Demo'))
-        if demo is not None:
-            expires = now + timedelta(days=demo.term_days)
-            db.add(Subscription(account_id=account.id, tariff_id=demo.id, expires_at=expires,
-                                status='active', updated_at=now))
-            subscription_view = {'status': 'active', 'expires_at': expires,
-                                 'tariff': {'name': demo.name,
-                                            'daily_traffic_limit_mb': demo.daily_traffic_limit_mb}}
         db.add(Audit(actor='client', action='client.register', detail=str(account.id), at=now))
         db.commit()
         state.failures.pop(rate_key, None)
@@ -300,25 +293,8 @@ def client_checkout(body: LinkProof, request: Request, db: Session = Depends(get
 
 
 def _entitlement(db, account_id, now):
-    sub = db.scalar(select(Subscription).where(
-        Subscription.account_id == account_id).order_by(Subscription.id.desc()))
-    if sub is None:
-        # Клиент всегда ожидает объект subscription; без тарифа это inactive.
-        return {'status': 'inactive', 'expires_at': None, 'tariff': None}, False
-    tariff = db.get(Tariff, sub.tariff_id)
-    active = (sub.status == 'active' and sub.expires_at > now and tariff is not None)
-    used = db.scalar(select(func.coalesce(func.sum(TrafficUsage.bytes), 0)).where(
-        TrafficUsage.account_id == account_id, TrafficUsage.day == now.date())) or 0
-    limit_mb = tariff.daily_traffic_limit_mb if tariff is not None else None
-    status = 'active' if active else 'expired'
-    if active and limit_mb is not None and used >= limit_mb * 1024 * 1024:
-        status = 'limit'
-    return {'status': status,
-            'expires_at': sub.expires_at,
-            'daily': {'used_bytes': int(used), 'limit_mb': limit_mb},
-            'tariff': {'name': tariff.name, 'device_limit': tariff.device_limit,
-                       'daily_traffic_limit_mb': tariff.daily_traffic_limit_mb}
-            if tariff is not None else None}, active and status == 'active'
+    """All discovery/creation paths share the same account-wide S2a decision."""
+    return demo.entitlement(db, account_id, now, claim_right=True)
 
 
 @router.post('/subscriptions')
@@ -379,6 +355,5 @@ def client_subscriptions(body: LinkProof, request: Request,
             })
     return {'account': {'id': account.id, 'display_name': account.display_name},
             'subscription': entitlement,
-            'share': {'allowed': bool(active and (entitlement['tariff'] or {}).get('name')
-                                     != DEMO_TARIFF)},
+            'share': {'allowed': bool(active and entitlement['kind'] == 'paid')},
             'profiles': profiles}

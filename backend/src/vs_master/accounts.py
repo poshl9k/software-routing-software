@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from vs_router.api.errors import APIError
 
+from . import demo
 from .mail import normalize_email
 from .models import Account, Audit, MagicLogin, PortalLink, Subscription, Tariff
 
@@ -63,21 +64,25 @@ def register_telegram(engine, message):
     with Session(engine) as db:
         if db.get_bind().dialect.name == 'sqlite':
             db.execute(text('BEGIN IMMEDIATE'))
+        now = datetime.now(timezone.utc)
         account = db.scalar(select(Account).where(Account.telegram_chat_id == str(identity)))
         if account is not None:
             if account.status != 'active':
                 return None
             if account.telegram_linked_at is None or account.telegram_linked_chat_id != str(identity):
-                account.telegram_linked_at = datetime.now(timezone.utc)
+                account.telegram_linked_at = now
                 account.telegram_linked_chat_id = str(identity)
+                demo.claim(db, account, now)
                 db.commit()
             return account.id, False
         account = Account(display_name=display[:64], telegram_chat_id=str(identity),
-                          telegram_linked_at=datetime.now(timezone.utc),
-                          telegram_linked_chat_id=str(identity),
+                          telegram_linked_at=now, telegram_linked_chat_id=str(identity),
                           password_hash=PasswordHasher(type=Type.ID).hash(secrets.token_urlsafe(32)))
         db.add(account)
         db.flush()
+        # A verified private /start is the Telegram-side identity proof (D6):
+        # eligible for the one-time demo, but no timer without a first device.
+        demo.claim(db, account, now)
         db.add(Audit(actor=str(identity), action='portal.telegram.register', detail=str(account.id)))
         try:
             db.commit()
@@ -385,8 +390,17 @@ def me(request: Request, account: Account = Depends(current_account),
        db: Session = Depends(get_db)):
     subscription = db.scalar(select(Subscription).where(
         Subscription.account_id == account.id).order_by(Subscription.id.desc()))
+    # Stable, read-only usage fields for every account, paid or demo. Never
+    # claim a demo from a GET: only device/discovery/verified identity can.
+    grant = demo.grant_state(db, account.id) or {
+        'state': None, 'claimed_at': None, 'first_device_at': None, 'expires_at': None}
+    usage = {'cumulative_used_bytes': grant['used_bytes'] if 'used_bytes' in grant
+             else demo.cumulative_bytes(db, account.id),
+             'cumulative_limit_bytes': grant.get('limit_bytes'),
+             'demo_state': grant['state']}
     if subscription is None:
-        return {'account': {**public_account(account), 'email': account.email}, 'subscription': None}
+        return {'account': {**public_account(account), 'email': account.email},
+                'subscription': None, 'usage': usage}
     tariff = db.get(Tariff, subscription.tariff_id)
     expired = (subscription.status != 'active' or subscription.expires_at <=
                request.app.state.portal_auth.now() or tariff is None)
@@ -394,4 +408,5 @@ def me(request: Request, account: Account = Depends(current_account),
             'subscription': {'status': 'expired' if expired else 'active',
                              'expires_at': subscription.expires_at,
                              'tariff': {'name': tariff.name, 'device_limit': tariff.device_limit,
-                                        'term_days': tariff.term_days} if tariff is not None else None}}
+                                        'term_days': tariff.term_days} if tariff is not None else None},
+            'usage': usage}
