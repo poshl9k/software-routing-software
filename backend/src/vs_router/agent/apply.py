@@ -18,6 +18,7 @@ from ..generators.caddy import generate_caddy_bundle, serialize_caddy
 from ..secrets import decrypt_secret as _decrypt
 from ..schema import ConfigurationVersion
 from ..profile import capability_conflict, read_profile
+from ..ruleset_paths import active_rule_set_path
 from . import tproxy_apply
 
 PENDING_DIR = Path('/run/vs-router/pending')
@@ -371,34 +372,62 @@ class ApplyEngine:
         if not sources:
             return
         import os
-        from .downloader import SourceUpdater
+        from .downloader import DownloadError, SourceUpdater
+        from .rulesets import RuleSetError
         from .presets import selected_catalog_sources
+        tunnel_ifaces = {t.interface for t in version.configuration.tunnels
+                         if t.role == 'client'}
+        # Every declared client tunnel that carries an IPv4 address is a
+        # candidate path for a source that opted into `tunnel_fallback`.
+        fallback_binds = []
+        for interface in version.configuration.interfaces:
+            if interface.name not in tunnel_ifaces:
+                continue
+            host = next((str(address).split('/', 1)[0] for address in interface.addresses
+                         if ':' not in str(address).split('/', 1)[0]), None)
+            if host:
+                fallback_binds.append((host, interface.name))
         bind_address = os.environ.get('VS_ROUTER_SOURCE_BIND_ADDRESS')
-        if not bind_address:
-            tunnel_ifaces = {t.interface for t in version.configuration.tunnels
-                             if t.role == 'client'}
-            for interface in version.configuration.interfaces:
-                if interface.name not in tunnel_ifaces:
-                    continue
-                for address in interface.addresses:
-                    host = str(address).split('/', 1)[0]
-                    if ':' not in host:
-                        bind_address = host
-                        break
-                if bind_address:
-                    break
         bind_interface = os.environ.get('VS_ROUTER_SOURCE_BIND_INTERFACE')
-        if not bind_interface:
+        if bind_address is None and bind_interface is None:
+            # Historical default path: the first declared client tunnel (on this
+            # product management may have no working internet route while a
+            # client tunnel does).
             bind_interface = next((t.interface for t in version.configuration.tunnels
                                    if t.role == 'client'), None)
+            bind_address = next((address for address, name in fallback_binds
+                                 if name == bind_interface), None)
         updater = SourceUpdater(builtin_sources=selected_catalog_sources(
             os.environ.get('VS_ROUTER_PRESET_SOURCE_KEYS', '')),
-            bind_address=bind_address, bind_interface=bind_interface)
+            bind_address=bind_address, bind_interface=bind_interface,
+            fallback_binds=fallback_binds)
+        activated = {}
+        for record in updater.status():
+            if record.get('status') == 'ok':
+                activated[record.get('name')] = (record.get('url'), record.get('format'))
         for source in sources:
-            updater.update(name=source.name, url=source.url, kind='rule_set',
-                           format=source.format, authorized=True,
-                           max_bytes=source.max_bytes,
-                           max_records=source.max_records)
+            # An already activated set was validated when it was fetched. Refetching
+            # it on every apply turns a source outage into a minutes-long apply, so
+            # a set whose URL and format are unchanged is left to the scheduled
+            # updater; only a new or changed source is materialized here.
+            active = active_rule_set_path(source.name)
+            if active.is_file() and activated.get(source.name) == (source.url, source.format):
+                continue
+            try:
+                updater.update(name=source.name, url=source.url, kind='rule_set',
+                               format=source.format, authorized=True,
+                               max_bytes=source.max_bytes,
+                               max_records=source.max_records,
+                               via_tunnels=source.tunnel_fallback)
+            except (DownloadError, RuleSetError) as exc:
+                # A temporary source outage must not block an otherwise valid
+                # configuration apply. Keep using the last atomically activated
+                # set; fail only when there is no usable local fallback.
+                if active.is_file():
+                    logger.warning('rule-set refresh skipped for %s: %s',
+                                   source.name, type(exc).__name__)
+                    continue
+                raise
 
     def _install(self, contents, marker, validators, files=None, steps=None,
                  steps_before=None, trusted_files=None, trusted_phases=None):

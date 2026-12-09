@@ -1189,7 +1189,8 @@ export function RuleSets() {
       await api.updateRuleset({ name: row.name, url: row.url, authorized: true,
         format: (row.format ?? "auto") as RuleSetUpdate["format"],
         max_bytes: row.max_bytes,
-        max_records: row.max_records });
+        max_records: row.max_records,
+        via_tunnels: row.tunnel_fallback ?? false });
       await queryClient.invalidateQueries({ queryKey: queryKeys.rulesets() });
     } catch (err) {
       setError(err);
@@ -1280,14 +1281,34 @@ function RuleSetDeclarations() {
           Здесь объявляется, какие списки агент вправе скачивать. Таблица ниже показывает
           историю именно агентского загрузчика; для бинарных `.srs` она не применима —
           такие наборы скачивает и обновляет сам sing-box.
+          Галочка «Через туннель» разрешает повторную загрузку списка через любой
+          доступный клиентский туннель, если прямой доступ не удался; без неё
+          используется только обычный путь.
         </InfoNote>
         <DataTable
-          heads={["Понятное название", "Техническое имя", "Формат", "Адрес", "Действия"]}
+          heads={["Понятное название", "Техническое имя", "Формат", "Адрес",
+            "Через туннель", "Действия"]}
           rows={declared.map((row, index) => [
             sourceDisplayTitle(row, catalogServices),
             row.name || "—",
             row.format,
             row.url || "—",
+            <Checkbox
+              key={`tunnel-${row.name}-${index}`}
+              checked={row.tunnel_fallback ?? false}
+              disabled={!canEdit}
+              inputProps={{ "aria-label":
+                `Скачивать ${row.name || index + 1} через туннель при сбое прямого доступа` }}
+              onChange={(event) => {
+                const toggled = declared.map((item, i) => i === index
+                  ? { ...item, tunnel_fallback: event.target.checked }
+                  : item);
+                void editor.save(
+                  (list) => ({ ...configuration, rule_sets: list as RuleSetSource[] }),
+                  toggled,
+                );
+              }}
+            />,
             <div className="row-actions" key={`${row.name}-${index}`}>
               <Button disabled={!canEdit} onClick={() => { editor.begin(declared); setSelected(index); }}>
                 Изменить

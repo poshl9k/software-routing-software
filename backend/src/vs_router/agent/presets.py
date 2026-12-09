@@ -306,6 +306,7 @@ def sources_view(declared: list[dict], history: list[dict], *, now: float,
             "last_attempt": None, "last_success": None, "sha256": None,
             "max_bytes": entry.get("max_bytes", 5_000_000),
             "max_records": entry.get("max_records", 200_000),
+            "tunnel_fallback": bool(entry.get("tunnel_fallback", False)),
             "declared": True,
         }
     for entry in history:

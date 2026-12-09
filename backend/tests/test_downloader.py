@@ -371,6 +371,115 @@ def test_text_domain_expands_v2fly_includes(tmp_path):
     assert {"domain_suffix": ["parent.com", "child.com"]} in doc["rules"]
 
 
+# ---------------------------------------------------------------------------
+# Opt-in tunnel fallback (per declared source)
+# ---------------------------------------------------------------------------
+
+class _DownTransport:
+    """A transport whose connection attempt fails with a typed error."""
+
+    def __init__(self, error):
+        self.error = error
+        self.calls = 0
+
+    def fetch(self, **kwargs):
+        self.calls += 1
+        raise self.error
+
+
+def test_via_tunnels_retries_on_the_tunnel_after_a_direct_failure(tmp_path):
+    store = SourceStore(base=tmp_path / "sources", filesystem=FakeFS(), clock=lambda: 100.0)
+    direct = _DownTransport(DownloadError("download.timeout"))
+    tunnel_calls = []
+
+    def factory(address, interface):
+        if address is None and interface is None:
+            return direct
+        tunnel_calls.append((address, interface))
+        return FakeTransport([response(200, b"10.0.0.0/8\n")])
+
+    updater = SourceUpdater(store=store, transport=direct,
+                            resolver=fixed_resolver({"public.example": [PUBLIC]}),
+                            builtin_sources={},
+                            fallback_binds=[("10.66.66.16", "tun1")],
+                            transport_factory=factory)
+    record = updater.update(name="ru-ips", url="https://public.example/cidr.txt",
+                            format="text-cidr", authorized=True, via_tunnels=True)
+
+    assert record["status"] == "ok"
+    assert record["via"] == "tunnel:tun1"
+    assert tunnel_calls == [("10.66.66.16", "tun1")]
+    assert direct.calls == 1
+    assert store.read_active("ru-ips", "rule_set") is not None
+
+
+def test_without_the_flag_a_dead_direct_path_is_not_retried(tmp_path):
+    store = SourceStore(base=tmp_path / "sources", filesystem=FakeFS(), clock=lambda: 100.0)
+    direct = _DownTransport(DownloadError("download.timeout"))
+
+    def factory(address, interface):  # pragma: no cover - must not be reached
+        raise AssertionError("a tunnel must not be tried without the flag")
+
+    updater = SourceUpdater(store=store, transport=direct,
+                            resolver=fixed_resolver({"public.example": [PUBLIC]}),
+                            builtin_sources={},
+                            fallback_binds=[("10.66.66.16", "tun1")],
+                            transport_factory=factory)
+    with pytest.raises(DownloadError) as exc:
+        updater.update(name="ru-ips", url="https://public.example/cidr.txt",
+                       format="text-cidr", authorized=True)
+    assert exc.value.code == "download.timeout"
+    assert store.read_active("ru-ips", "rule_set") is None
+
+
+def test_policy_errors_are_not_retried_on_a_tunnel(tmp_path):
+    store = SourceStore(base=tmp_path / "sources", filesystem=FakeFS(), clock=lambda: 100.0)
+    tried = []
+
+    def factory(address, interface):
+        tried.append(interface)
+        return FakeTransport([response(200, b"10.0.0.0/8\n")])
+
+    # A forbidden DNS answer is refused before any transport is dialled, so the
+    # tunnel opt-in must not turn a policy error into a retry loop.
+    updater = SourceUpdater(store=store, transport=FakeTransport([]),
+                            resolver=fixed_resolver({"public.example": [INTERNAL]}),
+                            builtin_sources={},
+                            fallback_binds=[("10.66.66.16", "tun1")],
+                            transport_factory=factory)
+    with pytest.raises(DownloadError) as exc:
+        updater.update(name="ru-ips", url="https://public.example/cidr.txt",
+                       format="text-cidr", authorized=True, via_tunnels=True)
+    assert exc.value.code == "download.forbidden_address"
+    assert "tun1" not in tried, "a policy error must not fall through to a tunnel"
+
+
+def test_a_remembered_tunnel_is_tried_before_the_dead_direct_path(tmp_path):
+    store = SourceStore(base=tmp_path / "sources", filesystem=FakeFS(), clock=lambda: 100.0)
+    direct = _DownTransport(DownloadError("download.timeout"))
+    order = []
+
+    def factory(address, interface):
+        if address is None and interface is None:
+            return direct
+        order.append(interface)
+        return FakeTransport([response(200, b"10.0.0.0/8\n")])
+
+    updater = SourceUpdater(store=store, transport=direct,
+                            resolver=fixed_resolver({"public.example": [PUBLIC]}),
+                            builtin_sources={},
+                            fallback_binds=[("10.66.66.16", "tun1")],
+                            transport_factory=factory)
+    updater.update(name="ru-ips", url="https://public.example/cidr.txt",
+                   format="text-cidr", authorized=True, via_tunnels=True)
+    assert direct.calls == 1
+
+    updater.update(name="ru-ips", url="https://public.example/cidr.txt",
+                   format="text-cidr", authorized=True, via_tunnels=True)
+    assert direct.calls == 1, "the remembered tunnel must be tried first"
+    assert order == ["tun1", "tun1"]
+
+
 def test_validator_version_invalidates_stale_materializer_cache(tmp_path):
     updater, store, _ = make_updater(tmp_path, responses=[], mapping={"public.example": [PUBLIC]})
     spec = updater.build_spec(name="geo", url="https://public.example/data/geo",

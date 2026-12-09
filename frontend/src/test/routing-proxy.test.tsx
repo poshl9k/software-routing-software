@@ -596,6 +596,37 @@ it("lists rule-set sources with status/stale and refreshes via the typed RPC", a
   });
 });
 
+it("asks the agent for a tunnel retry only where the source declares it", async () => {
+  const fetch = setup({ rulesets: [{ ...GEO, tunnel_fallback: true }] });
+  const user = userEvent.setup();
+  await screen.findByRole("tab", { name: "Прокси-выходы" });
+  await openTab(user, "Источники списков");
+
+  await user.click(await screen.findByRole("button", { name: "Обновить geo" }));
+  await waitFor(() => {
+    const call = fetch.mock.calls.find(([path]) => path === "/api/rulesets/update");
+    expect(call).toBeTruthy();
+    expect(JSON.parse(String((call![1] as RequestInit).body)))
+      .toMatchObject({ name: "geo", via_tunnels: true });
+  });
+});
+
+it("toggles the tunnel fallback next to a declared source and saves the draft", async () => {
+  const fetch = setup({ sources: [{ name: "tg-cidr", format: "text-cidr",
+    url: "https://example.org/tg.txt", max_records: 200000, max_bytes: 5000000 }] });
+  const user = userEvent.setup();
+  await screen.findByRole("tab", { name: "Прокси-выходы" });
+  await openTab(user, "Источники списков");
+
+  await user.click(await screen.findByRole("checkbox", { name: /через туннель/ }));
+  await waitFor(() => expect(fetch.mock.calls.some(([path, init]) =>
+    path === "/api/draft" && (init as RequestInit)?.method === "PUT")).toBe(true));
+  const call = fetch.mock.calls.find(([path, init]) =>
+    path === "/api/draft" && (init as RequestInit)?.method === "PUT");
+  const body = JSON.parse(String((call![1] as RequestInit).body));
+  expect(body.rule_sets[0]).toMatchObject({ name: "tg-cidr", tunnel_fallback: true });
+});
+
 it("hides the agent refresh button for binary srs sources", async () => {
   setup({ rulesets: [{ ...GEO, name: "geosite-grok", format: "srs" }] });
   const user = userEvent.setup();

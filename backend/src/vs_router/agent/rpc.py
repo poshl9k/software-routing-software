@@ -108,6 +108,8 @@ class UpdateSourceParams(Model):
     max_bytes: StrictInt = Field(default=5_000_000, ge=1024, le=50_000_000)
     max_records: StrictInt = Field(default=200_000, ge=1, le=5_000_000)
     timeout: StrictInt = Field(default=20, ge=1, le=120)
+    #: Retry through a configured client tunnel when the default path fails.
+    via_tunnels: StrictBool = False
 
 
 class EngineControlParams(Model):

@@ -42,6 +42,7 @@ def run(client, schedule, sources, *, now):
                 'name': source.name, 'url': source.url, 'kind': 'rule_set',
                 'format': source.format, 'authorized': True, 'scheduled': True,
                 'max_bytes': source.max_bytes, 'max_records': source.max_records,
+                'via_tunnels': bool(getattr(source, 'tunnel_fallback', False)),
             })
         except AgentRPCError as exc:
             if exc.error.message == 'agent.apply_pending':

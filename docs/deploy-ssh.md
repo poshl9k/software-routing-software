@@ -46,6 +46,12 @@ ssh -i ~/.ssh/vs-router-fleet -o BatchMode=yes root@<host> 'hostname'
 | master (ufo.hosting, `root@(none)`) | `85.209.159.130` | `SHA256:6Er8kUZgW/9R2BeRLKhGEUmUStlGsLpvc1WLgW0GjtI` |
 | node rg2 (VM-399813) | `163.245.41.183` | `SHA256:1H7bIr/f2FTOBdC5f4YlRbh3l0VJG4fgVsfWYUTBuDM` |
 | master-кандидат (VM-185730) | `48.103.254.105` | `SHA256:vs5EVVHoiuAL+I9RcDRdoShuz0adJX+L5/Nel7q6VKc` |
+| lab-роутер `wifi-router` (профиль `router`) | `192.168.10.10` | `SHA256:PN/msRrWXVb2kWz2zQADyfUPVuU2houwG6u76RVP34I` |
+
+Лабораторный `192.168.10.10` подключать алиасом `ssh edge-1921681010`: в общем
+`~/.ssh/known_hosts` под этим адресом лежат ключи прежней установки, а актуальный
+ED25519 записан в `~/.ssh/known_hosts.edge-1921681010` (алиас в `~/.ssh/config`,
+`StrictHostKeyChecking yes`).
 
 19.11.2026 владелец получил три отпечатка выше **из VNC-консолей провайдеров**
 (независимый от SSH канал); все три побайтно совпали с ранее записанными

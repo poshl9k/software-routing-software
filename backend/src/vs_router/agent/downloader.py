@@ -56,13 +56,14 @@ import hashlib
 import http.client
 import ipaddress
 import json
+import os
 import re
 import socket
 import ssl
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Callable, Protocol, Sequence
 from urllib.parse import urljoin, urlsplit
 
 from .apply import ApplyError, LocalFileSystem
@@ -76,6 +77,12 @@ from .source_schedule import SourceSchedule, is_due, next_run, state_from_histor
 # ---------------------------------------------------------------------------
 # Limits (all overridable per request; the RPC contract clamps them again)
 # ---------------------------------------------------------------------------
+
+#: Connectivity failures a different source bind (a client tunnel) may fix.
+#: Policy/format/authorization errors are never retried on another path: a
+#: forbidden address stays forbidden whichever interface carries the packet.
+RETRY_VIA_OTHER_BIND = frozenset({'download.transport_failed', 'download.timeout',
+                                  'download.resolve_failed', 'download.resolve_empty'})
 
 DEFAULT_MAX_BYTES = 5_000_000        # 5 MB
 DEFAULT_TIMEOUT = 20.0               # seconds, per request
@@ -634,11 +641,12 @@ class SourceStore:
 
     def record(self, spec: SourceSpec, *, status: str, sha256: str | None = None,
                size: int | None = None, url: str | None = None,
-               format: str | None = None, error: str | None = None) -> dict:
+               format: str | None = None, error: str | None = None,
+               via: str | None = None) -> dict:
         entry = {
             'name': spec.name, 'kind': spec.kind, 'status': status,
             'url': url or spec.url, 'format': format, 'sha256': sha256,
-            'size': size, 'at': self.clock(), 'error': error,
+            'size': size, 'at': self.clock(), 'error': error, 'via': via,
         }
         history = self.read_history()
         history.append(entry)
@@ -743,16 +751,99 @@ class SourceUpdater:
                  config_validator: Callable[[dict], object] | None = None,
                  allow_plaintext: bool = False, clock: Callable[[], float] = time.time,
                  bind_address: str | None = None,
-                 bind_interface: str | None = None):
+                 bind_interface: str | None = None,
+                 fallback_binds: Sequence[tuple[str | None, str | None]] = (),
+                 transport_factory: Callable[[str | None, str | None], Transport] | None = None):
         self.store = store or SourceStore(clock=clock)
         self.transport = transport or UrllibTransport(bind_address=bind_address,
                                                      bind_interface=bind_interface)
+        # ``bind_address/bind_interface`` are the default path (an operator env
+        # override or the historical "first client tunnel"). ``fallback_binds``
+        # are the client tunnels tried in order when a source opts in with
+        # ``via_tunnels`` and the default path cannot carry the download.
+        self._primary = ('default', bind_address, bind_interface)
+        self._direct = ('direct', os.environ.get('VS_ROUTER_SOURCE_BIND_ADDRESS'),
+                        os.environ.get('VS_ROUTER_SOURCE_BIND_INTERFACE'))
+        self._fallbacks: tuple[tuple[str, str | None, str | None], ...] = ()
+        self._transport_factory = transport_factory or (
+            lambda address, interface: UrllibTransport(bind_address=address,
+                                                       bind_interface=interface))
+        self._last_via: dict[str, str] = {}
+        self.set_fallback_binds(fallback_binds)
         self.resolver = resolver or default_resolver
         self.bootstrap_resolver = (bootstrap_resolver if bootstrap_resolver is not None
                                    else bootstrap_dns.resolve if resolver is None else None)
         self.builtin_sources = BUILTIN_SOURCES if builtin_sources is None else builtin_sources
         self.config_validator = config_validator
         self.allow_plaintext = allow_plaintext
+
+    # -- source path selection ----------------------------------------------
+    def set_fallback_binds(self, binds: Sequence[tuple[str | None, str | None]]) -> None:
+        """Replace the tunnel candidates tried by ``via_tunnels`` updates."""
+        self._fallbacks = tuple(
+            ('tunnel:' + (interface or f'#{index}'), address, interface)
+            for index, (address, interface) in enumerate(binds))
+
+    def _candidate_binds(self, *, via_tunnels: bool) -> list[tuple[str, str | None, str | None]]:
+        """Ordered (label, address, interface) attempts for one source."""
+        if not via_tunnels:
+            return [self._primary]
+        binds = [self._direct, *self._fallbacks]
+        seen: set[tuple[str | None, str | None]] = set()
+        unique = []
+        for bind in binds:
+            if bind[1:] in seen:
+                continue
+            seen.add(bind[1:])
+            unique.append(bind)
+        return unique
+
+    def _preferred_label(self, name: str, candidates: list) -> str | None:
+        """The path that last delivered this source, so a retry starts there."""
+        remembered = self._last_via.get(name)
+        if remembered and any(bind[0] == remembered for bind in candidates):
+            return remembered
+        for entry in reversed(self.store.read_history()):
+            if entry.get('name') == name and entry.get('status') == 'ok':
+                label = entry.get('via')
+                if label and any(bind[0] == label for bind in candidates):
+                    return label
+        return None
+
+    def _fetch_any(self, spec: SourceSpec, name: str, *,
+                   via_tunnels: bool) -> tuple[FetchResult, str]:
+        """Fetch through the first path that works; remember the winner.
+
+        A connectivity failure on the default path is retried on each declared
+        client tunnel only when the source opted in (``via_tunnels``); the
+        winning label is recorded in the history so the next attempt starts
+        there instead of waiting out the dead path again.
+        """
+        candidates = self._candidate_binds(via_tunnels=via_tunnels)
+        preferred = self._preferred_label(name, candidates)
+        ordered = ([bind for bind in candidates if bind[0] == preferred]
+                   + [bind for bind in candidates if bind[0] != preferred])
+        primary_transport = self.transport
+        last_error: DownloadError | None = None
+        try:
+            for label, address, interface in ordered:
+                self.transport = (primary_transport if label == self._primary[0]
+                                  else self._transport_factory(address, interface))
+                try:
+                    result = fetch(spec, transport=self.transport, resolver=self.resolver,
+                                   bootstrap_resolver=self.bootstrap_resolver,
+                                   allow_plaintext=self.allow_plaintext)
+                except DownloadError as exc:
+                    if exc.code not in RETRY_VIA_OTHER_BIND:
+                        raise
+                    last_error = exc
+                    continue
+                self._last_via[name] = label
+                return result, label
+        finally:
+            self.transport = primary_transport
+        assert last_error is not None
+        raise last_error
 
     # -- spec construction --------------------------------------------------
     def build_spec(self, *, name: str, url: str, kind: str = 'rule_set',
@@ -816,7 +907,8 @@ class SourceUpdater:
                format: str = 'auto', authorized: bool = False,
                max_bytes: int = DEFAULT_MAX_BYTES,
                max_records: int = DEFAULT_MAX_RECORDS,
-               timeout: float = DEFAULT_TIMEOUT) -> dict:
+               timeout: float = DEFAULT_TIMEOUT,
+               via_tunnels: bool = False) -> dict:
         """Run one manual update; returns the history record.
 
         Security/format/assembly failures raise :class:`DownloadError` (mapped to
@@ -836,16 +928,19 @@ class SourceUpdater:
                                    max_records=max_records, timeout=timeout,
                                    etag=etag, last_modified=last_modified)
         try:
-            result = fetch(spec, transport=self.transport, resolver=self.resolver,
-                           bootstrap_resolver=self.bootstrap_resolver,
-                           allow_plaintext=self.allow_plaintext)
+            result, via = self._fetch_any(spec, name, via_tunnels=via_tunnels)
             if result.not_modified:
                 # Keep the active set and the previous content; refresh only the
                 # validators/attempt bookkeeping. Not a failure.
                 self.store.save_validators(name, url=spec.url, etag=result.etag,
                                            last_modified=result.last_modified,
                                            version=validator_version)
-                return self.store.record(spec, status='not_modified', url=result.url)
+                # Record the materialized format too: an apply compares
+                # (url, format) with the history to decide whether the active
+                # set still matches the declaration.
+                return self.store.record(spec, status='not_modified', url=result.url,
+                                         format=(spec.format if materialized_source else None),
+                                         via=via)
             if spec.format in ("text-domain", "text-cidr", "geosite", "geoip"):
                 profile = SourceProfile(name=spec.name, format=spec.format,  # type: ignore[arg-type]
                                         url=spec.url, max_records=spec.max_records,
@@ -889,7 +984,8 @@ class SourceUpdater:
             self.store.record(spec, status='failed', error=error.code)
             raise error from exc
         return self.store.record(spec, status='ok', sha256=sha256,
-                                 size=size, url=result.url, format=recorded_format)
+                                 size=size, url=result.url, format=recorded_format,
+                                 via=via)
 
     def status(self) -> list[dict]:
         """Return the append-only update history (oldest first)."""
@@ -901,6 +997,7 @@ class SourceUpdater:
                       schedule: SourceSchedule, now: float,
                       max_bytes: int = DEFAULT_MAX_BYTES,
                       timeout: float = DEFAULT_TIMEOUT,
+                      via_tunnels: bool = False,
                       rng=None) -> dict:
         """Run one update iff ``schedule`` says the source is due at ``now``.
 
@@ -919,7 +1016,7 @@ class SourceUpdater:
         try:
             record = self.update(name=name, url=url, kind=kind, format=format,
                                  authorized=authorized, max_bytes=max_bytes,
-                                 timeout=timeout)
+                                 timeout=timeout, via_tunnels=via_tunnels)
         except DownloadError as exc:
             after = state_from_history(self.store.read_history(), name)
             return {"ran": True, "status": "failed", "record": None,

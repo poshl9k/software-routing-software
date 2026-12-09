@@ -389,6 +389,8 @@ export interface RuleSetSource {
   url: string;
   max_records: number;
   max_bytes: number;
+  /** Retry the download through a client tunnel when the direct path fails. */
+  tunnel_fallback?: boolean;
 }
 /** Reusable named bundle of declared rule-set tags (destination catalog). */
 export interface RuleGroup {
@@ -426,6 +428,8 @@ export interface RuleSetStatus {
   sha256: string | null;
   max_bytes?: number;
   max_records?: number;
+  /** The declaration asked for a tunnel retry when the direct path fails. */
+  tunnel_fallback?: boolean;
   declared: boolean;
 }
 export interface RuleSetUpdate {
@@ -437,6 +441,7 @@ export interface RuleSetUpdate {
   max_bytes?: number;
   max_records?: number;
   timeout?: number;
+  via_tunnels?: boolean;
 }
 /** Read-only service catalog returned by the panel; URLs are declarations, not browser downloads. */
 export interface CatalogService {

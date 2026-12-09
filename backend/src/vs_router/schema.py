@@ -864,6 +864,11 @@ class RuleSetSource(Model):
     max_bytes: int = Field(default=5_000_000, ge=1024, le=50_000_000)
     # Optional human-facing title; the technical `name` stays the rule tag.
     label: str | None = None
+    #: Download this source through a configured client tunnel when the direct
+    #: path fails (the default path is the operator env override or the first
+    #: client tunnel). Off by default: a tunnel attempt costs a timeout and is
+    #: only wanted where the management uplink has no working internet route.
+    tunnel_fallback: bool = False
 
     @model_validator(mode="after")
     def check_url(self):

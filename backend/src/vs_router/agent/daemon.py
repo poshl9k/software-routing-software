@@ -495,6 +495,34 @@ def make_handlers(engine, database, updater=None, runtime_engine=None, clash_cli
         except Exception:
             return None
 
+    def source_fallback_binds():
+        """Every confirmed client tunnel with an IPv4 address, as (addr, iface).
+
+        A source that opts into ``tunnel_fallback`` is retried through these in
+        order when the default path cannot carry the download.
+        """
+        try:
+            with Session(database) as db:
+                row = db.scalar(select(ConfigurationRow)
+                                .where(ConfigurationRow.status == 'confirmed')
+                                .order_by(ConfigurationRow.id.desc()))
+                if row is None:
+                    return []
+                configuration = row.snapshot().configuration
+                tunnels = {t.interface for t in configuration.tunnels if t.role == 'client'}
+                binds = []
+                for interface in configuration.interfaces:
+                    if interface.name not in tunnels:
+                        continue
+                    host = next((str(address).split('/', 1)[0]
+                                 for address in interface.addresses
+                                 if ':' not in str(address).split('/', 1)[0]), None)
+                    if host:
+                        binds.append((host, interface.name))
+                return binds
+        except Exception:
+            return []
+
     def get_updater():
         if updater_holder[0] is None:
             from .downloader import SourceUpdater
@@ -502,19 +530,23 @@ def make_handlers(engine, database, updater=None, runtime_engine=None, clash_cli
             updater_holder[0] = SourceUpdater(builtin_sources=selected_catalog_sources(
                 os.environ.get('VS_ROUTER_PRESET_SOURCE_KEYS', '')),
                 bind_address=source_bind_address(),
-                bind_interface=source_bind_interface())
+                bind_interface=source_bind_interface(),
+                fallback_binds=source_fallback_binds())
+        # Re-read the tunnels: the updater is memoized, the configuration is not.
+        updater_holder[0].set_fallback_binds(source_fallback_binds())
         return updater_holder[0]
 
     def update_source(name, url, kind="rule_set", format="auto", authorized=False,
                       max_bytes=5_000_000, max_records=200_000, timeout=20,
-                      scheduled=False):
+                      scheduled=False, via_tunnels=False):
         # Typed, whitelisted data only: the URL is never handed to a shell and
         # the agent re-applies its own allowlist/SSRF policy in build_spec.
         if scheduled and (marker := engine.status()) and marker.get('status') not in ('confirmed', 'rolled_back'):
             raise ApplyError('agent.apply_pending')
         return get_updater().update(name=name, url=url, kind=kind, format=format,
                                     authorized=authorized, max_bytes=max_bytes,
-                                    max_records=max_records, timeout=timeout)
+                                    max_records=max_records, timeout=timeout,
+                                    via_tunnels=via_tunnels)
 
     def source_status():
         return get_updater().status()
