@@ -122,3 +122,24 @@ HTML не исполняется — проверено тестом с `<img on
 Живой мастер: страница отдаётся, но регистрация пока отвечает
 `503 portal.email_unavailable` — SMTP не настроен. Порядок включения и
 проверки: `docs/master-smtp-setup.md`.
+
+## Какой бот и какая команда (мастер 0.4.9)
+
+Экран входа и страница регистрации берут имя бота из публичной меты
+`GET /api/public/meta` (доступна на всех трёх хостах, отдаёт
+`{"bot_username","bot_url"}`) и показывают «Откройте бота @master_vsr_bot» с
+кнопкой на `https://t.me/<username>`.
+
+Имя разрешается из токена через Telegram `getMe` и кешируется в
+`master_settings.master_bot_username` — публичный запрос никогда не зовёт сеть
+и не видит токен. Обновить после смены бота:
+
+```sh
+set -a; . /etc/vs-router/master.env; set +a
+export VS_MASTER_DATABASE_URL=sqlite:////var/lib/vs-router/master/vs-master.db
+/opt/vs-master/venv/bin/python -m vs_master.bot_identity
+```
+
+**Команда для кода — `/login-code`**: `/login` присылает постоянную ссылку на
+кабинет, а код для ввода на сайте выдаёт именно `/login-code` (живёт 2 минуты,
+одноразовый).
