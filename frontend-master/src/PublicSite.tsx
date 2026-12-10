@@ -86,8 +86,16 @@ function ContentCards({ kind, items }: { kind: PublicContentKind; items: PublicC
   </Box>;
 }
 
-function EmptyState({ text }: { text: string }) {
-  return <Alert severity="info" sx={{ background: "rgba(255,255,255,.02)" }}>{text}</Alert>;
+function EmptyState({ title, text, action }: { title: string; text: string;
+  action?: { to: string; label: string } }) {
+  return <Card elevation={0} sx={{ p: { xs: 3, sm: 4 }, border: 1, borderColor: "divider",
+    borderStyle: "dashed", background: "rgba(255,255,255,.012)", maxWidth: 560 }}>
+    <Stack spacing={1.5} alignItems="flex-start">
+      <Typography sx={{ fontWeight: 650 }}>{title}</Typography>
+      <Typography variant="body2" color="text.secondary">{text}</Typography>
+      {action && <Button component={Link} to={action.to} variant="outlined" size="small">{action.label}</Button>}
+    </Stack>
+  </Card>;
 }
 
 function Home() {
@@ -139,7 +147,10 @@ function ContentList({ kind, title, lead }: { kind: PublicContentKind; title: st
   return <Box>
     <PageHead title={title} lead={lead} />
     {items === null ? <Loading /> : failed ? <Alert severity="error">Не удалось загрузить материалы.</Alert>
-      : items.length === 0 ? <EmptyState text="Пока ничего не опубликовано" />
+      : items.length === 0 ? <EmptyState title="Здесь пока пусто"
+        text="Материалы появятся, как только их опубликуют. Пока можно посмотреть другой раздел."
+        action={{ to: kind === "news" ? "/wiki" : "/news",
+          label: kind === "news" ? "К инструкциям" : "К новостям" }} />
       : <ContentCards kind={kind} items={items} />}
   </Box>;
 }
@@ -241,7 +252,9 @@ function Downloads() {
     <PageHead title="Загрузки"
       lead="Актуальная и предыдущая сборка каждой платформы. SHA-256 каждой сборки вычисляет сервер." />
     {data === null ? <Loading /> : failed ? <Alert severity="error">Не удалось загрузить релизы.</Alert>
-      : platforms.length === 0 ? <EmptyState text="Публичных релизов пока нет" />
+      : platforms.length === 0 ? <EmptyState title="Сборок пока нет"
+        text="Клиенты появятся здесь после публикации. Если клиент нужен срочно — напишите в поддержку."
+        action={{ to: "/support", label: "В поддержку" }} />
       : <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", md: "1fr 1fr" } }}>
         {platforms.map(([platform, releases]) => <Card key={platform} elevation={0}
           sx={{ p: 3, border: 1, borderColor: "divider", background: "rgba(255,255,255,.012)" }}>
@@ -316,6 +329,7 @@ export function PublicSite({ host }: { host?: string }) {
   // dropped so `www.<domain>` still sends visitors to `my.<domain>`.
   const apex = (host ?? window.location.hostname).replace(/^www\./i, "");
   const cabinetUrl = `${window.location.protocol}//my.${apex}/`;
+  useEffect(() => { document.title = "vell-serv — сервис доступа"; }, []);
   return <Box className="page">
     <SiteHeader cabinetUrl={cabinetUrl} />
     <Box component="main"

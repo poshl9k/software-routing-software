@@ -874,7 +874,7 @@ test("public news shows the Russian empty state", async () => {
   });
   vi.stubGlobal("fetch", fetcher);
   render(<App />);
-  expect(await screen.findByText("Пока ничего не опубликовано")).toBeInTheDocument();
+  expect(await screen.findByText("Здесь пока пусто")).toBeInTheDocument();
   expect(fetcher).toHaveBeenCalledWith("/api/content/news", expect.anything());
 });
 
