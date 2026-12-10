@@ -253,6 +253,8 @@ def test_registered_route_map_is_explicitly_classified(monkeypatch):
             return {'public'}  # S3b published releases/images, site only
         if path.startswith('/api/support/'):
             return {'public'}  # S4a guest intake, site only
+        if path.startswith('/api/public/'):
+            return ALL_ROLES  # installation identity (bot name)
         if path.startswith(('/api/rulesets/', '/api/client/')):
             return ALL_ROLES if path.startswith('/api/rulesets/') else {'public', 'portal'}
         if path.startswith('/api/portal/'):

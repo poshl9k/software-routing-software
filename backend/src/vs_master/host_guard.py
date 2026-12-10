@@ -125,6 +125,8 @@ def path_roles(path):
             return PUBLIC_ONLY  # published releases/images; admin upload is /api/master-admin
         if path == '/api/support' or path.startswith('/api/support/'):
             return PUBLIC_ONLY  # S4a guest form: site only, never account/admin CRUD
+        if path.startswith('/api/public/'):
+            return ALL_ROLES  # installation identity (bot name), no secrets
         if path.startswith('/api/rulesets/'):
             return ALL_ROLES  # public client feed, also used by the cabinet/admin
         if path.startswith('/api/client/'):

@@ -17,7 +17,7 @@ from vs_router.api.errors import APIError
 from vs_router.schema import Model
 from vs_router.secrets import decrypt_secret, encrypt_secret
 
-from . import demo as demo_domain, exports, ruleset_import, rulesets
+from . import demo as demo_domain, exports, meta, ruleset_import, rulesets
 from .accounts import portal_link_token
 from .auth import current_admin
 from .bridge import BridgeClient, BridgeError
@@ -190,8 +190,10 @@ class TelegramSettingsBody(Model):
 def get_telegram_settings(db: Session = Depends(get_db)):
     token = db.get(Setting, 'master_bot_token')
     public = db.get(Setting, 'master_public_url')
+    username = db.get(Setting, 'master_bot_username')
     return {'configured': bool(token and token.value.startswith('enc:') and public and public.value),
-            'public_url': public.value if public else None}
+            'public_url': public.value if public else None,
+            'bot_username': username.value if username else None}
 
 
 @router.put('/settings/telegram')
@@ -207,9 +209,11 @@ def put_telegram_settings(body: TelegramSettingsBody, request: Request,
             db.add(Setting(key=key, value=value))
         else:
             row.value = value
+    username = meta.fetch_bot_username(body.bot_token.get_secret_value())
+    meta.store_username(db, username)
     audit(db, 'master.bot.configure', None, now(request))
     db.commit()
-    return {'configured': True, 'public_url': body.public_url}
+    return {'configured': True, 'public_url': body.public_url, 'bot_username': username}
 
 
 def tariff_view(row):

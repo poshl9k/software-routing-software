@@ -1099,6 +1099,8 @@ test("the cabinet sign-in accepts a bot-issued telegram code", async () => {
   window.history.replaceState({}, "", "/portal/login");
   const posts: unknown[] = [];
   vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+    if (input === "/api/public/meta") return new Response(JSON.stringify({
+      bot_username: "vell_serv_bot", bot_url: "https://t.me/vell_serv_bot" }), { status: 200 });
     if (input === "/api/portal/login/telegram") {
       posts.push(JSON.parse(String(init?.body)));
       return new Response(JSON.stringify({ id: 3, display_name: "Анна" }), { status: 200 });
@@ -1110,6 +1112,8 @@ test("the cabinet sign-in accepts a bot-issued telegram code", async () => {
     throw new Error(`Unexpected request ${input}`);
   }));
   render(<App />);
+  expect(await screen.findByRole("link", { name: "Открыть бота" }))
+    .toHaveAttribute("href", "https://t.me/vell_serv_bot");
   await userEvent.type(await screen.findByRole("textbox", { name: "Код из бота" }), "12345678");
   await userEvent.click(screen.getByRole("button", { name: "Войти по коду" }));
   expect(await screen.findByRole("heading", { name: "Здравствуйте, Анна" })).toBeInTheDocument();
@@ -1120,6 +1124,8 @@ test("a wrong telegram code is rejected without a session", async () => {
   setHost("my.vell-serv.xyz");
   window.history.replaceState({}, "", "/portal/login");
   vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    if (input === "/api/public/meta") return new Response(JSON.stringify({
+      bot_username: "vell_serv_bot", bot_url: "https://t.me/vell_serv_bot" }), { status: 200 });
     if (input === "/api/portal/login/telegram") return new Response(JSON.stringify({
       error: { code: "auth.invalid_credentials", message: "auth.invalid_credentials", details: [] },
     }), { status: 401 });

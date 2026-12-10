@@ -69,6 +69,17 @@ export function PortalTelegramCode() {
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [bot, setBot] = useState<{ bot_username: string | null; bot_url: string | null } | null>(null);
+  // The bot's public name lives in the installation settings, not in the build:
+  // the sign-in screen must link to whichever bot this master talks to.
+  useEffect(() => {
+    let active = true;
+    portalApi.botMeta().then(
+      (meta) => { if (active) setBot(meta); },
+      () => { if (active) setBot(null); },
+    );
+    return () => { active = false; };
+  }, []);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
@@ -97,8 +108,12 @@ export function PortalTelegramCode() {
   return <Box component="form" onSubmit={submit} className="form" sx={{ maxWidth: 440 }} aria-busy={busy}>
     <Typography component="h2" variant="h6">Вход через Telegram</Typography>
     <Typography variant="body2" color="text.secondary">
-      Отправьте боту команду /login — он пришлёт восьмизначный код. Код действует две минуты.
+      {bot?.bot_username
+        ? <>Откройте бота <strong>@{bot.bot_username}</strong> и отправьте /login — он пришлёт восьмизначный код. Код действует две минуты.</>
+        : <>Отправьте боту команду /login — он пришлёт восьмизначный код. Код действует две минуты.</>}
     </Typography>
+    {bot?.bot_url && <Button component="a" href={bot.bot_url} target="_blank" rel="noopener noreferrer"
+      variant="outlined" sx={{ alignSelf: "flex-start" }}>Открыть бота</Button>}
     <TextField label="Код из бота" name="code" required fullWidth
       inputProps={{ inputMode: "numeric", autoComplete: "one-time-code", maxLength: 8, pattern: "[0-9]{8}" }}
       helperText="Восемь цифр" disabled={busy} />

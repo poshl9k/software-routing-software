@@ -132,6 +132,8 @@ export const portalApi = {
     "/api/portal/email/register/confirm", { method: "POST", body: JSON.stringify({ token }) }),
   loginTelegram: (code: string) => masterRequest<PortalAccount>(
     "/api/portal/login/telegram", { method: "POST", body: JSON.stringify({ code }) }),
+  botMeta: () => masterRequest<{ bot_username: string | null; bot_url: string | null }>(
+    "/api/public/meta"),
   loginLink: (token: string) => masterRequest<PortalAccount>("/api/portal/login/link", {
     method: "POST", body: JSON.stringify({ token }),
   }),

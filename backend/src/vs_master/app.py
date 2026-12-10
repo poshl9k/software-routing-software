@@ -8,8 +8,8 @@ from fastapi.responses import JSONResponse
 from vs_portal.errors import install_errors, nested
 
 from . import (accounts, admin_api, auth, client_api, content, downloads, exports,
-               host_guard, payments_api, portal_api, rulesets_api, subscriptions_api,
-               support, telegram_login)
+               host_guard, meta, payments_api, portal_api, rulesets_api,
+               subscriptions_api, support, telegram_login)
 from .models import make_engine
 from . import email_recovery
 
@@ -59,6 +59,7 @@ def create_master_app(engine=None, database_url=None, clock=None, host_roles=Non
     app.include_router(telegram_login.router, prefix='/api/portal')
     app.include_router(email_recovery.router, prefix='/api/portal')
     app.include_router(admin_api.router)
+    app.include_router(meta.router)
     app.include_router(content.public_router)
     app.include_router(content.admin_router)
     app.include_router(downloads.public_router)
