@@ -102,7 +102,10 @@ function Home() {
   const news = useContent("news");
   const latest = (news.items ?? []).slice(0, 2);
   return <Stack spacing={6}>
-    <Box component="section">
+    <Box component="section" sx={{ position: "relative", overflow: "hidden", borderRadius: 3,
+      border: 1, borderColor: "divider", px: { xs: 3, sm: 5, md: 7 }, py: { xs: 4, sm: 6, md: 8 },
+      background: "radial-gradient(1200px 420px at 12% -10%, rgba(113,112,255,.22), transparent 60%),"
+        + " radial-gradient(900px 400px at 95% 0%, rgba(94,106,210,.16), transparent 55%), #0b0c0e" }}>
       <Chip label="Сервис доступа" size="small" sx={{ mb: 2, background: "rgba(113,112,255,.12)", color: "primary.main" }} />
       <Typography component="h1" variant="h1"
         sx={{ fontSize: { xs: "2.2rem", sm: "3.2rem" }, lineHeight: 1.1, letterSpacing: "-0.025em", maxWidth: 760 }}>
@@ -120,7 +123,7 @@ function Home() {
 
     <Box component="section">
       <Typography component="h2" variant="h6" sx={{ mb: 2, fontWeight: 650 }}>Разделы</Typography>
-      <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" } }}>
+      <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr", lg: "repeat(4, 1fr)" } }}>
         {SECTIONS.map((item) => <Card key={item.to} elevation={0} sx={{ p: 2.5, border: 1, borderColor: "divider",
           background: "rgba(255,255,255,.012)", "&:hover": { borderColor: "primary.main" } }}>
           <MuiLink component={Link} to={item.to} underline="none" color="inherit">
@@ -309,7 +312,7 @@ function SiteHeader({ cabinetUrl }: { cabinetUrl: string }) {
   return <Box component="header" sx={{ position: "sticky", top: 0, zIndex: 10, backdropFilter: "blur(12px)",
     background: "rgba(8,9,10,.72)", borderBottom: 1, borderColor: "divider" }}>
     <Stack direction="row" alignItems="center" justifyContent="space-between" gap={2} flexWrap="wrap"
-      sx={{ width: "min(1120px, calc(100% - 40px))", mx: "auto", py: 2 }}>
+      sx={{ width: "min(1280px, calc(100% - 40px))", mx: "auto", py: 2 }}>
       <MuiLink component={Link} to="/" underline="none" color="inherit" aria-label="На главную">
         <Typography sx={{ fontWeight: 750, letterSpacing: "-0.01em" }}>vell-serv</Typography>
       </MuiLink>
@@ -333,7 +336,7 @@ export function PublicSite({ host }: { host?: string }) {
   return <Box className="page">
     <SiteHeader cabinetUrl={cabinetUrl} />
     <Box component="main"
-      sx={{ width: "min(1120px, calc(100% - 40px))", mx: "auto", py: { xs: 5, md: 8 }, flex: 1 }}>
+      sx={{ width: "min(1280px, calc(100% - 40px))", mx: "auto", py: { xs: 5, md: 8 }, flex: 1 }}>
       <Routes>
         <Route path="/" element={<Home />} />
         <Route path="/news" element={<ContentList kind="news" title="Новости" lead="Изменения в сервисе и объявления." />} />
@@ -347,7 +350,7 @@ export function PublicSite({ host }: { host?: string }) {
     </Box>
     <Box component="footer" sx={{ borderTop: 1, borderColor: "divider", py: 3 }}>
       <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={2}
-        sx={{ width: "min(1120px, calc(100% - 40px))", mx: "auto" }}>
+        sx={{ width: "min(1280px, calc(100% - 40px))", mx: "auto" }}>
         <Typography variant="caption" color="text.secondary">vell-serv · сервис доступа</Typography>
         <MuiLink href={cabinetUrl} underline="hover" variant="body2">Войти в кабинет</MuiLink>
       </Stack>
