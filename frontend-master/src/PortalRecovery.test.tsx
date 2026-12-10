@@ -2,7 +2,11 @@ import { StrictMode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { App } from "./App";
+import { App as RealApp } from "./App";
+
+// jsdom's window.location.hostname is not configurable; inject the admin host
+// through App's optional prop so every existing cabinet flow keeps its routes.
+const App = () => <RealApp host="admin.vell-serv.xyz" />;
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const account = { id: 1, display_name: "Анна", email: null };

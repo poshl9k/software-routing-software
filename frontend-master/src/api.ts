@@ -208,3 +208,49 @@ export const masterApi = {
     masterRequest<NonNullable<MasterSubscriber["subscription"]>>(`/api/master-admin/subscribers/${id}/subscription`,
       { method: "PUT", body: JSON.stringify(body) }),
 };
+
+// Public site helpers. These endpoints are intentionally unauthenticated; unlike
+// masterRequest they never redirect to the admin login and never send admin
+// cookies to a public route. Error details from the server are still redacted by
+// the pages before they are shown to a visitor.
+export async function publicRequest<T>(path: `/api/${string}`, init: RequestInit = {}): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...init,
+      headers: { ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    throw new MasterApiError(0, "network.unavailable", "Нет связи с сервером");
+  }
+  const body: unknown = response.status === 204 ? undefined : await response.json().catch(() => undefined);
+  if (!response.ok) {
+    const payload = body as MasterErrorBody | undefined;
+    const code = payload?.error?.code ?? payload?.code ?? `http.${response.status}`;
+    throw new MasterApiError(response.status, code, payload?.error?.message ?? payload?.message ?? "Ошибка запроса");
+  }
+  if (response.status !== 204 && body === undefined) throw new MasterApiError(response.status, "response.invalid", "Некорректный ответ сервера");
+  return body as T;
+}
+
+export type PublicContentKind = "news" | "wiki";
+export type PublicContentItem = {
+  slug: string; kind: string; revision: number; title: string; body: string; published_at: string | null;
+};
+export type PublicRelease = {
+  id: number; platform: string; version: string; filename: string; size_bytes: number;
+  sha256: string; github_url: string | null; provenance_url: string | null;
+};
+export type PublicDownloads = Record<string, PublicRelease[]>;
+
+export const publicApi = {
+  content: (kind: PublicContentKind) => publicRequest<PublicContentItem[]>(`/api/content/${kind}`),
+  document: (kind: PublicContentKind, slug: string) =>
+    publicRequest<PublicContentItem>(`/api/content/${kind}/${slug}`),
+  downloads: () => publicRequest<PublicDownloads>("/api/downloads"),
+  guestMessage: (email: string, message: string) =>
+    publicRequest<{ status: string }>("/api/support/guest",
+      { method: "POST", body: JSON.stringify({ email, message }) }),
+};
+

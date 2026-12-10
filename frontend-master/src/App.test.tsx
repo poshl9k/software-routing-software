@@ -1,7 +1,15 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { App } from "./App";
+import { App as RealApp } from "./App";
+import { hostMode, type HostMode } from "./host";
+
+// jsdom's window.location.hostname is not configurable, so the host is injected
+// through App's optional host prop. The legacy suite targets the admin host;
+// new routing tests override it with setHost().
+let testHost = "admin.vell-serv.xyz";
+const setHost = (hostname: string) => { testHost = hostname; };
+const App = () => <RealApp host={testHost} />;
 
 test("login form renders without a session", () => {
   window.history.replaceState({}, "", "/login");
@@ -16,7 +24,10 @@ test("setup form asks for the password twice", () => {
   expect(screen.getByLabelText("Повторите пароль", { exact: false })).toBeInTheDocument();
 });
 
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(() => {
+  testHost = "admin.vell-serv.xyz";
+  vi.unstubAllGlobals();
+});
 
 test("Telegram proof is cleared from the URL before magic login and opens subscriber cabinet", async () => {
   window.history.replaceState({}, "", "/login#token=one-time-proof");
@@ -800,4 +811,142 @@ test("cabinet offers the sing-box profile of the same subscription link", async 
   expect(screen.getByRole("button", { name: "Скопировать sing-box" })).toBeEnabled();
   expect(screen.getByRole("textbox", { name: "Ссылка" })).toHaveValue(
     "https://master.test/api/portal/sub/token");
+});
+
+const hostCases: Array<[string, HostMode]> = [
+  ["admin.vell-serv.xyz", "admin"],
+  ["my.vell-serv.xyz", "portal"],
+  ["vell-serv.xyz", "public"],
+  ["localhost", "public"],
+];
+
+test.each(hostCases)("hostMode maps %s to %s", (hostname, expected) => {
+  expect(hostMode(hostname)).toBe(expected);
+});
+
+test("public host renders the public nav and never the admin login form", () => {
+  setHost("vell-serv.xyz");
+  window.history.replaceState({}, "", "/");
+  vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("public site must not call the admin API"); }));
+  render(<App />);
+  expect(screen.getByRole("heading", { name: "Сервис доступа" })).toBeInTheDocument();
+  const nav = within(screen.getByRole("navigation", { name: "Разделы" }));
+  for (const label of ["Главная", "Новости", "Инструкции", "Загрузки", "Поддержка"]) {
+    expect(nav.getByRole("link", { name: label })).toBeInTheDocument();
+  }
+  expect(screen.queryByText("Вход администратора")).not.toBeInTheDocument();
+  expect(screen.queryByRole("tab", { name: "Ноды" })).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Пароль")).not.toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Войти в кабинет" }).getAttribute("href"))
+    .toContain("my.vell-serv.xyz");
+});
+
+test("admin host still renders the full master dashboard tabs", async () => {
+  setHost("admin.vell-serv.xyz");
+  window.history.replaceState({}, "", "/");
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    if (input === "/api/master-admin/nodes") return new Response(JSON.stringify([]), { status: 200 });
+    throw new Error(`Unexpected request ${input}`);
+  }));
+  render(<App />);
+  expect(await screen.findByRole("heading", { name: "Мастер-портал" })).toBeInTheDocument();
+  for (const tab of ["Ноды", "Абоненты", "Тарифы", "Telegram", "Правила"]) {
+    expect(screen.getByRole("tab", { name: tab })).toBeInTheDocument();
+  }
+});
+
+test("portal host renders the subscriber login, not the admin password form", () => {
+  setHost("my.vell-serv.xyz");
+  window.history.replaceState({}, "", "/login");
+  render(<App />);
+  expect(screen.getByText(/Откройте ссылку из Telegram-бота/)).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Войти по паролю" })).toBeInTheDocument();
+  expect(screen.queryByText("Вход администратора")).not.toBeInTheDocument();
+  expect(screen.queryByRole("tab", { name: "Ноды" })).not.toBeInTheDocument();
+});
+
+test("public news shows the Russian empty state", async () => {
+  setHost("vell-serv.xyz");
+  window.history.replaceState({}, "", "/news");
+  const fetcher = vi.fn(async (input: string) => {
+    if (input === "/api/content/news") return new Response(JSON.stringify([]), { status: 200 });
+    throw new Error(`Unexpected request ${input}`);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<App />);
+  expect(await screen.findByText("Пока ничего не опубликовано")).toBeInTheDocument();
+  expect(fetcher).toHaveBeenCalledWith("/api/content/news", expect.anything());
+});
+
+test("public document body is plain text, never rendered as HTML", async () => {
+  setHost("vell-serv.xyz");
+  window.history.replaceState({}, "", "/wiki/hello");
+  const body = "<img src=x onerror=alert(1)>";
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    if (input === "/api/content/wiki/hello") return new Response(JSON.stringify({
+      slug: "hello", kind: "wiki", revision: 1, title: "Инструкция", body,
+      published_at: "2026-01-01T00:00:00Z",
+    }), { status: 200 });
+    throw new Error(`Unexpected request ${input}`);
+  }));
+  render(<App />);
+  expect(await screen.findByRole("heading", { name: "Инструкция" })).toBeInTheDocument();
+  expect(screen.getByText(body)).toBeInTheDocument();
+  expect(document.querySelector("img[src='x']")).toBeNull();
+});
+
+test("public downloads list a release with version, size and download link", async () => {
+  setHost("vell-serv.xyz");
+  window.history.replaceState({}, "", "/downloads");
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    if (input === "/api/downloads") return new Response(JSON.stringify({ android: [{
+      id: 7, platform: "android", version: "1.2", filename: "vell-client.apk",
+      size_bytes: 1536, sha256: "a".repeat(64), github_url: null, provenance_url: null,
+    }] }), { status: 200 });
+    throw new Error(`Unexpected request ${input}`);
+  }));
+  render(<App />);
+  expect(await screen.findByRole("link", { name: "vell-client.apk" }))
+    .toHaveAttribute("href", "/api/downloads/releases/7");
+  expect(screen.getByText(/версия 1.2/)).toBeInTheDocument();
+  expect(screen.getByText(/1,5 КБ/)).toBeInTheDocument();
+});
+
+test("public guest support form posts the message and shows a receipt", async () => {
+  setHost("vell-serv.xyz");
+  window.history.replaceState({}, "", "/support");
+  const fetcher = vi.fn(async (input: string, init?: RequestInit) => {
+    if (input === "/api/support/guest") {
+      expect(init?.method).toBe("POST");
+      expect(JSON.parse(String(init?.body))).toEqual({
+        email: "guest@example.test", message: "Нужна помощь",
+      });
+      return new Response(JSON.stringify({ status: "accepted" }), { status: 202 });
+    }
+    throw new Error(`Unexpected request ${input}`);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<App />);
+  const user = userEvent.setup();
+  await user.type(screen.getByRole("textbox", { name: "Электронная почта" }), "guest@example.test");
+  await user.type(screen.getByRole("textbox", { name: "Сообщение" }), "Нужна помощь");
+  await user.click(screen.getByRole("button", { name: "Отправить" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Сообщение отправлено");
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+test("public guest support failure shows a generic Russian error", async () => {
+  setHost("vell-serv.xyz");
+  window.history.replaceState({}, "", "/support");
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+    error: { code: "support.rate_limited", message: "synthetic-private-detail" },
+  }), { status: 429 })));
+  render(<App />);
+  const user = userEvent.setup();
+  await user.type(screen.getByRole("textbox", { name: "Электронная почта" }), "guest@example.test");
+  await user.type(screen.getByRole("textbox", { name: "Сообщение" }), "Нужна помощь");
+  await user.click(screen.getByRole("button", { name: "Отправить" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Не удалось отправить сообщение");
+  expect(screen.queryByText("synthetic-private-detail")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Отправить" })).toBeEnabled();
 });
