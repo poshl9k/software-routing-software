@@ -81,10 +81,11 @@ def test_criterion_B3_1_rule_set_destination_family_flat():
     rule = output['route']['rules'][1]  # rules[0] is the system sniff row
     assert rule == {'rule_set': ['geosite-category-porn'], 'action': 'route',
                     'outbound': 'direct'}
-    # The engine learns the set from the same document (ADR-0031).
+    # The agent materializes the set locally before the engine starts; no
+    # remote URL is handed to the engine (ADR-0031, durable local sets).
     assert output['route']['rule_set'] == [
-        {'type': 'remote', 'tag': 'geosite-category-porn', 'format': 'binary',
-         'url': 'https://example.org/porn.srs'},
+        {'type': 'local', 'tag': 'geosite-category-porn', 'format': 'binary',
+         'path': str(active_rule_set_path('geosite-category-porn', 'srs'))},
         {'type': 'local', 'tag': SUBSCRIBER_PEERS_RULE_SET_TAG, 'format': 'source',
          'path': SUBSCRIBER_PEERS_RULE_SET_PATH}]
 

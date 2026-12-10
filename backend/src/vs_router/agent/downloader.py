@@ -70,8 +70,8 @@ from .apply import ApplyError, LocalFileSystem
 from . import bootstrap_dns
 from .rulesets import (DEFAULT_MAX_RECORDS, RuleSetError, SourceProfile,
                        include_targets, materialize_ruleset, validate_ruleset,
-                       without_includes)
-from ..ruleset_paths import SOURCES_DIR, active_rule_set_path
+                       validate_srs, without_includes)
+from ..ruleset_paths import SOURCES_DIR, active_rule_set_path, rule_set_kind
 from .source_schedule import SourceSchedule, is_due, next_run, state_from_history
 
 # ---------------------------------------------------------------------------
@@ -285,6 +285,10 @@ class SourceSpec:
     etag: str | None = None
     last_modified: str | None = None
     max_records: int = DEFAULT_MAX_RECORDS
+    #: Binary (byte-exact) payload, e.g. a ``.srs`` rule-set. Never decoded as
+    #: text, never normalized; the transport's validated bytes are what gets
+    #: stored and handed to the engine.
+    binary: bool = False
 
 
 @dataclass(frozen=True)
@@ -298,6 +302,9 @@ class FetchResult:
     not_modified: bool = False
     etag: str | None = None
     last_modified: str | None = None
+    #: Exact response bytes. Text consumers keep using ``content``; a binary
+    #: promotion uses this field so no byte is lost to a UTF-8 round trip.
+    raw: bytes = b""
 
 
 @dataclass(frozen=True)
@@ -454,15 +461,23 @@ def fetch(spec: SourceSpec, *, transport: Transport, resolver: Callable[[str], l
             raise DownloadError('download.http_error', str(response.status))
         if len(response.body) > spec.max_bytes:
             raise DownloadError('download.size_exceeded')
+        etag = _header_value(headers.get('etag'))
+        last_modified = _header_value(headers.get('last-modified'))
+        if spec.binary:
+            # Byte-exact path: do not UTF-8 decode or normalize a binary set.
+            # The SSRF/redirect/size checks above are identical to the text path.
+            return FetchResult(url=url, content='', raw=response.body,
+                               sha256=hashlib.sha256(response.body).hexdigest(),
+                               size=len(response.body),
+                               etag=etag, last_modified=last_modified)
         try:
             text = response.body.decode('utf-8')
         except UnicodeDecodeError as exc:
             raise DownloadError('download.decode_failed', str(exc)) from exc
-        return FetchResult(url=url, content=text,
+        return FetchResult(url=url, content=text, raw=response.body,
                            sha256=hashlib.sha256(response.body).hexdigest(),
                            size=len(response.body),
-                           etag=_header_value(headers.get('etag')),
-                           last_modified=_header_value(headers.get('last-modified')))
+                           etag=etag, last_modified=last_modified)
     raise DownloadError('download.too_many_redirects')
 
 
@@ -625,8 +640,23 @@ class SourceStore:
         except FileNotFoundError:
             return None
 
-    def read_active(self, name: str, kind: str) -> str | None:
-        return self._read_or_none(self.active_path(name, kind))
+    def _write(self, path: Path, data: str | bytes, *, binary: bool) -> None:
+        """Write text or byte-exact data through the injected filesystem."""
+        writer = getattr(self.fs, 'write_bytes', None) if binary else None
+        if writer is not None:
+            writer(path, data)
+        else:
+            self.fs.write(path, data)
+
+    def _read(self, path: Path, *, binary: bool):
+        reader = getattr(self.fs, 'read_bytes', None) if binary else None
+        return reader(path) if reader is not None else self.fs.read(path)
+
+    def read_active(self, name: str, kind: str, *, binary: bool = False):
+        try:
+            return self._read(self.active_path(name, kind), binary=binary)
+        except FileNotFoundError:
+            return None
 
     # -- history ------------------------------------------------------------
     def read_history(self) -> list[dict]:
@@ -695,24 +725,28 @@ class SourceStore:
         self.fs.write(self.validators_path(), json.dumps(data))
 
     # -- activation ---------------------------------------------------------
-    def activate(self, spec: SourceSpec, *, content: str, sha256: str, size: int,
-                 url: str, detected: str) -> Path:
+    def activate(self, spec: SourceSpec, *, content: str | bytes, sha256: str,
+                 size: int, url: str, detected: str, binary: bool = False) -> Path:
         """Stage a version, then atomically replace the active file.
 
         On any write failure the previous active file is restored (or removed if
         there was none), so a failed activation never leaves a half-written set
         in place. The version and history files are written before the move.
+        ``binary=True`` keeps the payload byte-exact end to end.
         """
         active = self.active_path(spec.name, spec.kind)
-        previous = self._read_or_none(active)
+        try:
+            previous = self._read(active, binary=binary)
+        except FileNotFoundError:
+            previous = None
         staging = self.staging_path(spec.name)
         try:
-            self.fs.write(self.version_path(spec.name, sha256), content)
-            self.fs.write(staging, content)
+            self._write(self.version_path(spec.name, sha256), content, binary=binary)
+            self._write(staging, content, binary=binary)
             self.fs.atomic_move(staging, active)
         except Exception:
             if previous is not None:
-                self.fs.write(active, previous)
+                self._write(active, previous, binary=binary)
             else:
                 self.fs.remove(active)
             raise
@@ -730,11 +764,15 @@ def candidate_config(spec: SourceSpec, detected: str, result: FetchResult) -> di
     validator (e.g. a pinned ``sing-box check``) can confirm that a config
     referencing the new set still assembles before activation.
     """
+    # A binary payload must be probed as a local ``binary`` set (the engine
+    # cannot "check" a URL here); a JSON source materializes as ``source``.
+    rendered_format = 'binary' if spec.binary else (
+        'source' if detected == 'json' else detected)
     return {
         'outbounds': [{'type': 'direct', 'tag': 'direct'}],
         'route': {
             'rule_set': [{
-                'tag': spec.name, 'format': detected, 'url': result.url,
+                'tag': spec.name, 'format': rendered_format, 'url': result.url,
                 'size': result.size, 'sha256': result.sha256,
             }],
         },
@@ -749,6 +787,7 @@ class SourceUpdater:
                  bootstrap_resolver: Callable[[str], list[str]] | None = None,
                  builtin_sources: dict[str, BuiltinSource] | None = None,
                  config_validator: Callable[[dict], object] | None = None,
+                 srs_validator: Callable[[bytes, SourceSpec], object] | None = None,
                  allow_plaintext: bool = False, clock: Callable[[], float] = time.time,
                  bind_address: str | None = None,
                  bind_interface: str | None = None,
@@ -775,6 +814,10 @@ class SourceUpdater:
                                    else bootstrap_dns.resolve if resolver is None else None)
         self.builtin_sources = BUILTIN_SOURCES if builtin_sources is None else builtin_sources
         self.config_validator = config_validator
+        # Optional engine-level gate for downloaded SRS bytes. The caller (apply)
+        # injects a pinned ``sing-box check`` probe; the magic/size gate in
+        # ``rulesets.validate_srs`` always runs regardless.
+        self.srs_validator = srs_validator
         self.allow_plaintext = allow_plaintext
 
     # -- source path selection ----------------------------------------------
@@ -855,28 +898,48 @@ class SourceUpdater:
                    last_modified: str | None = None) -> SourceSpec:
         """Resolve authorization and allowlist for a request, before any I/O."""
         _, host, _ = _split(url)
+        # The active file kind follows the declared format: a binary SRS set
+        # needs a byte-exact ``.srs`` path, not a textual ``.rule_set`` path.
+        # Callers (including the typed RPC, whose ``kind`` is fixed) may keep
+        # saying ``rule_set``; the format decides where the file lands.
+        format_kind = rule_set_kind(format)
+        if kind == 'rule_set' and format_kind != 'rule_set':
+            kind = format_kind
         entry = self.builtin_sources.get(name)
         if entry is not None:
             if url != entry.url:
                 raise DownloadError('download.builtin_url_mismatch')
-            return SourceSpec(name=name, url=url, kind=entry.kind or kind,
-                              format=entry.format or format, max_bytes=max_bytes,
+            # An explicit declaration wins over the catalog default: a
+            # preset advertises ``auto`` even for a ``.srs`` URL.
+            effective = format if format != "auto" else (entry.format or "auto")
+            effective_kind = rule_set_kind(effective)
+            resolved_kind = (effective_kind if effective_kind != 'rule_set'
+                             else (entry.kind or kind))
+            return SourceSpec(name=name, url=url, kind=resolved_kind,
+                              format=effective, max_bytes=max_bytes,
                               timeout=timeout, builtin=True,
                               allowed_hosts=entry.hosts, authorized=True,
                               etag=etag, last_modified=last_modified,
-                              max_records=max_records)
+                              max_records=max_records, binary=(effective == 'srs'))
         if not authorized:
             raise DownloadError('download.user_authorization_required')
         return SourceSpec(name=name, url=url, kind=kind, format=format,
                           max_bytes=max_bytes, timeout=timeout, builtin=False,
                           allowed_hosts=frozenset({host}), authorized=True,
                           etag=etag, last_modified=last_modified,
-                          max_records=max_records)
+                          max_records=max_records, binary=(format == 'srs'))
 
     # -- v2fly include expansion -------------------------------------------
     def _expand_includes(self, content: str, url: str, spec: SourceSpec, *,
-                         depth: int = 0, seen: set[str] | None = None) -> str:
-        """Replace ``include:name`` lines with the body fetched from the same dir."""
+                         via_tunnels: bool = False, depth: int = 0,
+                         seen: set[str] | None = None) -> str:
+        """Replace ``include:name`` lines with the body fetched from the same dir.
+
+        Children use the same opt-in path selection as their parent: a source
+        fetched through a client tunnel must not lose its includes when the
+        direct uplink is dead. The parent's remembered path is reused, so an
+        include chain stays on one bind instead of re-probing each hop.
+        """
         names = include_targets(content)
         if not names:
             return content
@@ -893,12 +956,12 @@ class SourceUpdater:
                 name=name, url=include_url, kind=spec.kind, format=spec.format,
                 authorized=True, max_bytes=spec.max_bytes,
                 max_records=spec.max_records, timeout=spec.timeout)
-            result = fetch(include_spec, transport=self.transport, resolver=self.resolver,
-                           bootstrap_resolver=self.bootstrap_resolver,
-                           allow_plaintext=self.allow_plaintext)
+            result, _ = self._fetch_any(include_spec, spec.name,
+                                        via_tunnels=via_tunnels)
             if result.not_modified:
                 continue
             parts.append(self._expand_includes(result.content, result.url, include_spec,
+                                               via_tunnels=via_tunnels,
                                                depth=depth + 1, seen=seen))
         return "\n".join(parts)
 
@@ -918,7 +981,12 @@ class SourceUpdater:
         spec = self.build_spec(name=name, url=url, kind=kind, format=format,
                                authorized=authorized, max_bytes=max_bytes,
                                max_records=max_records, timeout=timeout)
+        binary = spec.binary
         materialized_source = spec.format in ("text-domain", "text-cidr", "geosite", "geoip")
+        # Apply compares (url, format) with the history to decide whether an
+        # activated set still matches the declaration; record it for every
+        # format that produces a durable active file.
+        durable_source = materialized_source or binary or spec.format == "json"
         validator_version = MATERIALIZER_VERSION if materialized_source else None
         etag, last_modified = self.store.latest_validators(
             name, spec.url, version=validator_version)
@@ -939,15 +1007,37 @@ class SourceUpdater:
                 # (url, format) with the history to decide whether the active
                 # set still matches the declaration.
                 return self.store.record(spec, status='not_modified', url=result.url,
-                                         format=(spec.format if materialized_source else None),
+                                         format=(spec.format if durable_source else None),
                                          via=via)
-            if spec.format in ("text-domain", "text-cidr", "geosite", "geoip"):
+            if binary:
+                # Byte-exact SRS promotion: validate the magic/size, optionally
+                # run the injected engine check, then atomically activate the
+                # *original bytes*. Nothing is promoted on any failure.
+                payload = result.raw
+                profile = SourceProfile(name=spec.name, format='srs', url=spec.url,
+                                        max_records=spec.max_records,
+                                        max_bytes=spec.max_bytes)
+                info = validate_srs(payload, profile)
+                if self.srs_validator is not None:
+                    try:
+                        self.srs_validator(payload, spec)
+                    except DownloadError:
+                        raise
+                    except Exception as exc:
+                        raise DownloadError('download.srs_engine_invalid', str(exc)) from exc
+                content = payload
+                sha256 = info.sha256
+                size = info.size
+                detected = 'srs'
+                recorded_format = 'srs'
+            elif spec.format in ("text-domain", "text-cidr", "geosite", "geoip"):
                 profile = SourceProfile(name=spec.name, format=spec.format,  # type: ignore[arg-type]
                                         url=spec.url, max_records=spec.max_records,
                                         max_bytes=spec.max_bytes)
                 content = result.content
                 if spec.format in ("text-domain", "geosite"):
-                    content = self._expand_includes(content, result.url, spec)
+                    content = self._expand_includes(content, result.url, spec,
+                                                    via_tunnels=via_tunnels)
                 materialized = materialize_ruleset(content, profile)
                 payload = materialized.encode("utf-8")
                 detected = "source"
@@ -955,6 +1045,21 @@ class SourceUpdater:
                 sha256 = hashlib.sha256(payload).hexdigest()
                 size = len(payload)
                 recorded_format = spec.format
+            elif spec.format == "json":
+                # A declared JSON source is a sing-box rule-set document, not
+                # arbitrary JSON. Reject a shape the engine could not load.
+                profile = SourceProfile(name=spec.name, format='json', url=spec.url,
+                                        max_records=spec.max_records,
+                                        max_bytes=spec.max_bytes)
+                validate_ruleset(result.content, profile)
+                document = json.loads(result.content)
+                if not isinstance(document, dict) or 'version' not in document:
+                    raise RuleSetError('ruleset.format_mismatch', 'missing rule-set version')
+                content = result.content
+                sha256 = result.sha256
+                size = result.size
+                detected = 'source'
+                recorded_format = 'json'
             else:
                 detected = validate_content(result.content, spec.format)
                 content = result.content
@@ -969,7 +1074,8 @@ class SourceUpdater:
                 except Exception as exc:
                     raise DownloadError('download.config_invalid', str(exc)) from exc
             self.store.activate(spec, content=content, sha256=sha256,
-                                size=size, url=result.url, detected=detected)
+                                size=size, url=result.url, detected=detected,
+                                binary=binary)
             self.store.save_validators(name, url=spec.url, etag=result.etag,
                                        last_modified=result.last_modified,
                                        version=validator_version)
@@ -996,6 +1102,7 @@ class SourceUpdater:
                       format: str = 'auto', authorized: bool = False,
                       schedule: SourceSchedule, now: float,
                       max_bytes: int = DEFAULT_MAX_BYTES,
+                      max_records: int = DEFAULT_MAX_RECORDS,
                       timeout: float = DEFAULT_TIMEOUT,
                       via_tunnels: bool = False,
                       rng=None) -> dict:
@@ -1016,7 +1123,8 @@ class SourceUpdater:
         try:
             record = self.update(name=name, url=url, kind=kind, format=format,
                                  authorized=authorized, max_bytes=max_bytes,
-                                 timeout=timeout, via_tunnels=via_tunnels)
+                                 max_records=max_records, timeout=timeout,
+                                 via_tunnels=via_tunnels)
         except DownloadError as exc:
             after = state_from_history(self.store.read_history(), name)
             return {"ran": True, "status": "failed", "record": None,

@@ -494,6 +494,26 @@ def routing_exit_tag(target):
     return None
 
 
+def referenced_rule_sets(c):
+    """Every rule-set tag the engine will actually match, in stable form.
+
+    A declared source that nothing references is not part of the rendered
+    policy: apply must not fetch it (80 declarations may share one host, most
+    unused), and the generator must not declare it. All reference surfaces are
+    included: product rules (direct tags and expanded ``rule_groups``), legacy
+    TProxy rules including their ``logical_rules`` parts, and DNS rules.
+    Validation still rejects dangling tags before generation.
+    """
+    names = {name for rule in c.routing_rules for name in rule.rule_sets}
+    groups = {group.name: group.sources for group in c.rule_groups}
+    names |= {source for rule in c.routing_rules
+              for group in rule.rule_groups for source in groups[group]}
+    names |= {name for rule in c.tproxy.rules
+              for part in (rule, *rule.logical_rules) for name in part.rule_sets}
+    names |= {name for rule in c.tproxy.dns.rules for name in rule.rule_sets}
+    return names
+
+
 def routing_referenced_tags(c):
     """Resolve product proxy/group exits, including every transitive group member.
 

@@ -58,6 +58,27 @@ apply. Каждый scheduled `update_source` дополнительно про�
 | Интеграция | `agent/downloader.py:SourceUpdater.run_scheduled` | типизированный (data, не shell) метод: считает due по истории и, если пора, вызывает обычный `update` |
 | Тесты | `backend/tests/test_source_schedule.py`, `test_rulesets.py`, `test_presets.py` | расчёт расписания/DST/backoff/no-catch-up, форматы и лимиты, каталог/allowlist |
 
+## Локальные rule-set вместо удалённых URL движка
+
+Генератор `generators/singbox.py` больше не кладёт в `route.rule_set` удалённые
+URL с `download_detour`. Каждый объявленный набор, на который ссылается правило,
+становится **локальным файлом** с предсказуемым путём из `ruleset_paths.py`:
+
+* `srs` → `active/<name>.srs` (`type: local`, `format: binary`), исходные байты;
+* `json`, `text-domain`, `text-cidr`, `geosite`, `geoip` →
+  `active/<name>.rule_set` (`type: local`, `format: source`), валидированный
+  sing-box source-документ.
+
+Фетч и активация остаются в `agent/downloader.py` (`SourceUpdater` +
+`SourceStore`): тот же SSRF-allowlist, DNS-rebinding пинning, условный HTTP,
+атомарная замена с last-good откатом и история. Для `srs` добавлен полный
+байтовый путь (`FetchResult.raw`, `SourceStore` с `binary=True`), строгая
+проверка `validate_srs` и injectable `srs_validator`; apply подключает к нему
+закреплённый `sing-box check`. `RuleSetSource.tunnel_fallback` — per-source
+opt-in: без него загрузка идёт прямым сокетом (или через явный env-override),
+с ним при сетевом сбое перебираются объявленные client-туннели; ошибки
+политики/формата по туннелям не ретраятся.
+
 ## Схема расписания (`SourceSchedule`)
 
 Два взаимоисключающих режима в одном объекте (задаётся `mode`):
@@ -130,7 +151,7 @@ downloader'а (записывается oldest-first), вытаскивает п
 | `json` | документ sing-box rule-set (`{"version":…,"rules":[…]}`) | не та форма → `ruleset.format_mismatch` |
 | `geosite` | доменный список (грамматика `text-domain`) | принят, помечен `ruleset.requires_materialization` |
 | `geoip` | адресный список (грамматика `text-cidr`) | то же |
-| `srs` | бинарный sing-box rule-set (магия `SRS`) | **распознан, но `activatable=False`** |
+| `srs` | бинарный sing-box rule-set (магия `SRS`) | байт-точно-materialized агентом; продвижение только после проверки магии/размера и `sing-box check` |
 
 `validate_ruleset(content, profile)` возвращает `RuleSetInfo` (`sha256`,
 `size`, `records`, `activatable`, `warnings`) либо падает типизированной
@@ -145,10 +166,13 @@ downloader'а (записывается oldest-first), вытаскивает п
 * `ruleset.too_large` — `len(payload) > max_bytes` (по умолчанию 5 МБ);
 * `ruleset.format_unknown` — защитный (закрытый Literal).
 
-**`.srs`** распознаётся по магии и **честно помечается** «не активируется без
-закреплённого инструмента»: возвращается `activatable=False` с предупреждением
-`ruleset.srs_requires_pinned_tool` (плюс `ruleset.srs_magic_missing`, если магии
-нет). Это не тихая активация и не молчаливый отказ.
+**`.srs`** в чистом `validate_ruleset` по-прежнему распознаётся по магии и
+помечается `activatable=False` (этот модуль не компилирует и не запускает
+движок). Продвижение — отдельное решение загрузчика: `validate_srs`
+строго требует магию `SRS`, проверяет лимит байтов, затем (в apply) прогоняет
+закреплённый `sing-box check -c` по временной копии и только после этого
+атомарно activates исходные байты. Ошибка магии, движка или активации оставляет
+предыдущий рабочий файл нетронутым.
 
 **Stale/возраст:** `rulesets.staleness(now=…, last_success=…,
 stale_after_seconds=…)` → `Staleness(stale, age_seconds)`; никогда не успешный
@@ -226,8 +250,9 @@ run_scheduled(*, name, url, kind="rule_set", format="auto", authorized=False,
   в тестах — фейковый валидатор.
 * **Каталог не включён по умолчанию** — opt-in разрешает только выбранные ключи;
   `tproxy.not_available` не открывается.
-* **Бинарные `.srs`** — нет байт-точного хранилища и закреплённого компилятора;
-  распознаются и честно помечаются, но не активируются.
+* **Компилятор `.srs`** — отсутствует: из text/geosite/geoip источников
+  binary-файл не собирается. Готовый `.srs` хранится байт-точно и проверяется
+  закреплённым `sing-box check`, но не пересобирается из исходников.
 * **Живой фетч / одноразовая VM** — весь транспорт мокирован.
 * **Гарантия прав на переупаковку** каталога — только провенанс и флаги; юридически
   не подтверждено (см. выше).

@@ -529,7 +529,7 @@ def test_config_check_failure_keeps_previous_file(tmp_path):
     assert updater.status()[-1] == {
         "name": "sub1", "kind": "rule_set", "status": "failed",
         "url": "https://public.example/x", "format": None, "sha256": None,
-        "size": None, "at": 100.0, "error": "download.config_invalid",
+        "size": None, "at": 100.0, "error": "download.config_invalid", "via": None,
     }
 
 

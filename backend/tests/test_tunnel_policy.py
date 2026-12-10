@@ -96,11 +96,11 @@ def test_the_tunnel_table_does_not_collide_with_interface_exits():
         marks.POLICY_TABLE_BASE + marks.POLICY_TABLE_LIMIT <= marks.TUNNEL_POLICY_TABLE_BASE
 
 
-def test_a_configuration_without_a_tunnel_exit_needs_no_table():
-    """A direct-only policy must not leave a table selector behind."""
+def test_a_configuration_without_tunnels_needs_no_table():
+    """A direct-only policy with no client tunnels leaves no selector behind."""
     base = configuration()
     direct = base.routing_rules[1].model_dump(mode='json')
-    assert tunnel_policy.plan(configuration(routing_rules=[direct])) == []
+    assert tunnel_policy.plan(configuration(tunnels=[], routing_rules=[direct])) == []
 
 
 def test_sync_installs_the_route_and_the_rule_once():
@@ -111,19 +111,68 @@ def test_sync_installs_the_route_and_the_rule_once():
             'table', str(marks.TUNNEL_POLICY_TABLE_BASE)] in executor.calls
     assert any(call[:4] == ['ip', '-4', 'rule', 'add'] for call in executor.calls)
 
-    # Second run with the rule already live: no duplicate rule is added.
-    live = (f'33000:\tfrom 10.66.66.10 lookup {marks.TUNNEL_POLICY_TABLE_BASE}\n')
+    # Second run with the rule already live at the effective priority: no
+    # duplicate rule is added. A stale 33000 selector would be re-prioritized.
+    live = (f'{tunnel_policy.RULE_PRIORITY_BASE}:\t'
+            f'from 10.66.66.10 lookup {marks.TUNNEL_POLICY_TABLE_BASE}\n')
     executor2 = Executor(rules=live)
     tunnel_policy.sync(executor2, FS(filesystem.written[tunnel_policy.STATE_PATH]), entries)
     assert not any(call[:4] == ['ip', '-4', 'rule', 'add'] for call in executor2.calls)
 
 
+def test_a_client_tunnel_without_a_subscriber_exit_still_gets_a_selector():
+    """A bound download may use any client tunnel, exit or not (incident 10.10)."""
+    base = configuration()
+    direct = base.routing_rules[1].model_dump(mode='json')
+    cfg = configuration(routing_rules=[direct])
+    assert tunnel_policy.plan(cfg) == [
+        {'source': '10.66.66.10', 'interface': 'awg0',
+         'table': marks.TUNNEL_POLICY_TABLE_BASE,
+         'priority': tunnel_policy.RULE_PRIORITY_BASE}]
+
+
+def test_two_client_tunnels_get_distinct_tables_and_priorities():
+    body = configuration().model_dump(mode='json')
+    body['interfaces'].append({'name': 'awg1', 'type': 'physical',
+                               'addresses': ['10.66.66.11/32']})
+    second = dict(body['tunnels'][0], name='rg4', interface='awg1')
+    body['tunnels'].append(second)
+    cfg = Configuration.model_validate(body, context={'skip_domain_validation': True})
+    entries = tunnel_policy.plan(cfg)
+    assert [(entry['source'], entry['interface']) for entry in entries] == [
+        ('10.66.66.10', 'awg0'), ('10.66.66.11', 'awg1')]
+    assert [entry['table'] for entry in entries] == [
+        marks.TUNNEL_POLICY_TABLE_BASE, marks.TUNNEL_POLICY_TABLE_BASE + 1]
+    assert [entry['priority'] for entry in entries] == [
+        tunnel_policy.RULE_PRIORITY_BASE, tunnel_policy.RULE_PRIORITY_BASE + 1]
+
+
+def test_selector_is_evaluated_before_the_main_default():
+    """A selector after the main rule (priority 32766) is dead weight."""
+    assert tunnel_policy.RULE_PRIORITY_BASE < tunnel_policy.MAIN_TABLE_RULE_PRIORITY
+
+
+def test_sync_reprioritizes_a_stale_selector_even_without_state():
+    executor = Executor(rules=(
+        f'33000:\tfrom 10.66.66.10 lookup {marks.TUNNEL_POLICY_TABLE_BASE}\n'))
+    entries = tunnel_policy.plan(configuration())
+    changes = tunnel_policy.sync(executor, FS(), entries)
+    assert any('33000' in change for change in changes)
+    assert ['ip', '-4', 'rule', 'del', 'from', '10.66.66.10', 'lookup',
+            str(marks.TUNNEL_POLICY_TABLE_BASE), 'priority', '33000'] in executor.calls
+    assert ['ip', '-4', 'rule', 'add', 'from', '10.66.66.10', 'lookup',
+            str(marks.TUNNEL_POLICY_TABLE_BASE), 'priority',
+            str(tunnel_policy.RULE_PRIORITY_BASE)] in executor.calls
+
+
 def test_a_configuration_without_tunnels_retires_previous_tables():
     executor = Executor()
-    previous = '[{"source": "10.66.66.10", "interface": "awg0", ' \
-               f'"table": {marks.TUNNEL_POLICY_TABLE_BASE}, "priority": 33000}}]'
+    previous = ('[{"source": "10.66.66.10", "interface": "awg0", '
+                f'"table": {marks.TUNNEL_POLICY_TABLE_BASE}, '
+                f'"priority": {tunnel_policy.RULE_PRIORITY_BASE}}}]')
     changes = tunnel_policy.teardown(executor, FS(previous))
     assert any('removed' in change for change in changes)
     assert ['ip', '-4', 'rule', 'del', 'from', '10.66.66.10', 'lookup',
-            str(marks.TUNNEL_POLICY_TABLE_BASE), 'priority', '33000'] in executor.calls
+            str(marks.TUNNEL_POLICY_TABLE_BASE), 'priority',
+            str(tunnel_policy.RULE_PRIORITY_BASE)] in executor.calls
     assert ['ip', '-4', 'route', 'flush', 'table', str(marks.TUNNEL_POLICY_TABLE_BASE)] in executor.calls

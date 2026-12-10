@@ -15,10 +15,10 @@ from ipaddress import ip_address
 from typing import Any, Callable
 
 from vs_router.schema import Configuration, ConfigurationVersion, ProxyOutbound
-from vs_router.ruleset_paths import active_rule_set_path
+from vs_router.ruleset_paths import active_rule_set_path, rule_set_kind
 from vs_router.validators import (
-    derive_dns_detours, routing_exit_tag, routing_referenced_tags,
-    routing_subject_interface_cidrs, validate_routing,
+    derive_dns_detours, referenced_rule_sets, routing_exit_tag,
+    routing_referenced_tags, routing_subject_interface_cidrs, validate_routing,
 )
 
 from . import marks
@@ -568,47 +568,32 @@ def generate_singbox(version: ConfigurationVersion,
     # engine rejects the config. Formats the engine cannot consume natively
     # (text lists, raw geosite/geoip) are a render-time failure, not a
     # silently dead matcher.
-    referenced_sets = {name for rule in configuration.routing_rules for name in rule.rule_sets}
-    group_members = {group.name: group.sources for group in configuration.rule_groups}
-    referenced_sets |= {source for rule in configuration.routing_rules
-                        for name in rule.rule_groups for source in group_members[name]}
-    referenced_sets |= {name for rule in configuration.tproxy.rules
-                        for part in (rule, *rule.logical_rules) for name in part.rule_sets}
-    referenced_sets |= {name for rule in configuration.tproxy.dns.rules for name in rule.rule_sets}
+    referenced_sets = referenced_rule_sets(configuration)
     declared = {source.name: source for source in configuration.rule_sets}
     if SUBSCRIBER_PEERS_RULE_SET_TAG in declared:
         # This tag identifies a generator-owned local file; accepting a user
         # declaration with the same tag would redirect fail-closed matching.
         raise ValueError("routing.ruleset_tag_reserved")
-    # Remote rule-set URLs must be reachable while the engine starts: a single
-    # unreachable set aborts startup and takes the whole capture contour down.
-    # On a router the management uplink may not reach the rule-set CDN while a
-    # declared client tunnel does, so pin downloads to that outbound when it is
-    # actually present in this rendering.
-    outbound_tags = {outbound["tag"] for outbound in outbounds}
-    download_detour = next((tag for tunnel in configuration.tunnels
-                            if tunnel.role == "client" and tunnel.interface
-                            if (tag := f"routing-tunnel:{tunnel.name}") in outbound_tags), None)
+    # Every referenced set is materialized locally by the agent before the
+    # engine starts. A remote URL makes rule-set reachability an engine startup
+    # dependency: one unreachable CDN aborts the whole capture contour, and the
+    # engine's own retry is not a policy-aware failover. The secure updater owns
+    # the fetch (SSRF guards, conditional HTTP, atomic last-good activation and
+    # per-source tunnel fallback); the engine only reads the durable file.
     rule_set_entries = []
     for name in sorted(referenced_sets):
         source = declared.get(name)
         if source is None:
             raise ValueError("routing.ruleset_unavailable")
+        path = str(active_rule_set_path(name, rule_set_kind(source.format)))
         if source.format == "srs":
-            entry = {"type": "remote", "tag": name,
-                     "format": "binary", "url": source.url}
-            if download_detour is not None:
-                entry["download_detour"] = download_detour
-        elif source.format in ("text-domain", "text-cidr", "geosite", "geoip"):
-            # The agent materializes these into a sing-box source rule-set at
-            # a stable path before this configuration is installed.
-            entry = {"type": "local", "tag": name, "format": "source",
-                     "path": str(active_rule_set_path(name))}
-        elif source.format == "json":
-            entry = {"type": "remote", "tag": name,
-                     "format": "source", "url": source.url}
-            if download_detour is not None:
-                entry["download_detour"] = download_detour
+            # Byte-exact binary set, fetched and validated before promotion.
+            entry = {"type": "local", "tag": name,
+                     "format": "binary", "path": path}
+        elif source.format in ("text-domain", "text-cidr", "geosite", "geoip", "json"):
+            # Text sources are validated/materialized into a sing-box source
+            # rule-set at the same stable path before install.
+            entry = {"type": "local", "tag": name, "format": "source", "path": path}
         else:
             raise ValueError(f"routing.ruleset_format: {source.format}")
         rule_set_entries.append(entry)

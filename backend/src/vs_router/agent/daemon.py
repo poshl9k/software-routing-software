@@ -17,7 +17,8 @@ from pydantic import ValidationError
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from .apply import ApplyEngine, ApplyError, ApplyResult, APPLIED_DIR
+from .apply import (ApplyEngine, ApplyError, ApplyResult, APPLIED_DIR,
+                    native_srs_validator)
 from .rpc import PARAMS, RPCRequest, RPCResponse, RPCError
 from ..db import ConfigurationRow
 
@@ -447,59 +448,29 @@ def make_handlers(engine, database, updater=None, runtime_engine=None, clash_cli
     updater_holder = [updater]
 
     def source_bind_address():
-        """Source address for agent fetches: the first confirmed client tunnel.
+        """Only an explicit operator override pins the agent fetch source.
 
-        On this product management may have no internet route while a client
-        tunnel does (sing-box uses it as ``download_detour``). Binding the
-        pinned HTTPS socket to that tunnel address reproduces the detour for
-        the agent downloader. An explicit env var wins.
+        Incident 10.10: the old default silently bound every source download to
+        the first confirmed client tunnel, so remote rule-sets always left via
+        that tunnel even when direct HTTPS worked. The default is now an
+        unbound (direct) socket. An explicit ``VS_ROUTER_SOURCE_BIND_ADDRESS``
+        still pins the source on hosts whose management uplink cannot reach the
+        sources; it is the operator's decision, not an inferred tunnel.
         """
-        explicit = os.environ.get('VS_ROUTER_SOURCE_BIND_ADDRESS')
-        if explicit:
-            return explicit
-        try:
-            with Session(database) as db:
-                row = db.scalar(select(ConfigurationRow)
-                                .where(ConfigurationRow.status == 'confirmed')
-                                .order_by(ConfigurationRow.id.desc()))
-                if row is None:
-                    return None
-                configuration = row.snapshot().configuration
-                tunnel_names = {t.interface for t in configuration.tunnels
-                                if t.role == 'client'}
-                for interface in configuration.interfaces:
-                    if interface.name not in tunnel_names:
-                        continue
-                    for address in interface.addresses:
-                        host = str(address).split('/', 1)[0]
-                        if ':' not in host:
-                            return host
-        except Exception:
-            return None
-        return None
+        return os.environ.get('VS_ROUTER_SOURCE_BIND_ADDRESS') or None
 
     def source_bind_interface():
-        explicit = os.environ.get('VS_ROUTER_SOURCE_BIND_INTERFACE')
-        if explicit:
-            return explicit
-        try:
-            with Session(database) as db:
-                row = db.scalar(select(ConfigurationRow)
-                                .where(ConfigurationRow.status == 'confirmed')
-                                .order_by(ConfigurationRow.id.desc()))
-                if row is None:
-                    return None
-                configuration = row.snapshot().configuration
-                return next((t.interface for t in configuration.tunnels
-                             if t.role == 'client'), None)
-        except Exception:
-            return None
+        """Explicit override only; no implicit first-tunnel binding (10.10)."""
+        return os.environ.get('VS_ROUTER_SOURCE_BIND_INTERFACE') or None
 
     def source_fallback_binds():
         """Every confirmed client tunnel with an IPv4 address, as (addr, iface).
 
         A source that opts into ``tunnel_fallback`` is retried through these in
-        order when the default path cannot carry the download.
+        interface order when the direct path cannot carry the download. This
+        deliberately includes tunnels that carry no subscriber exit: the bound
+        fetch is routed by ``SO_BINDTODEVICE`` and the tunnel's policy table,
+        not by the subscriber routing policy.
         """
         try:
             with Session(database) as db:
@@ -531,7 +502,8 @@ def make_handlers(engine, database, updater=None, runtime_engine=None, clash_cli
                 os.environ.get('VS_ROUTER_PRESET_SOURCE_KEYS', '')),
                 bind_address=source_bind_address(),
                 bind_interface=source_bind_interface(),
-                fallback_binds=source_fallback_binds())
+                fallback_binds=source_fallback_binds(),
+                srs_validator=native_srs_validator())
         # Re-read the tunnels: the updater is memoized, the configuration is not.
         updater_holder[0].set_fallback_binds(source_fallback_binds())
         return updater_holder[0]

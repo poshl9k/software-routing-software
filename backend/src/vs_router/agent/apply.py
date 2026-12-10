@@ -18,7 +18,7 @@ from ..generators.caddy import generate_caddy_bundle, serialize_caddy
 from ..secrets import decrypt_secret as _decrypt
 from ..schema import ConfigurationVersion
 from ..profile import capability_conflict, read_profile
-from ..ruleset_paths import active_rule_set_path
+from ..ruleset_paths import active_rule_set_path, rule_set_kind
 from . import tproxy_apply
 
 PENDING_DIR = Path('/run/vs-router/pending')
@@ -91,13 +91,13 @@ class LocalFileSystem:
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, name = tempfile.mkstemp(dir=path.parent)
         try:
-            with os.fdopen(fd, 'w') as stream:
+            with os.fdopen(fd, 'wb' if isinstance(content, bytes) else 'w') as stream:
                 if path.name == 'singbox.json':
                     # Pending, applied and confirmed copies contain live credentials.
                     # Fail closed if the agent lacks root privileges.
                     os.fchmod(stream.fileno(), 0o600)
                     os.fchown(stream.fileno(), 0, 0)
-                elif path.suffix == '.rule_set':
+                elif path.suffix in ('.rule_set', '.srs'):
                     # sing-box runs with a reduced capability set (no
                     # CAP_DAC_OVERRIDE) and joins vs-router-web to traverse the
                     # source tree; the group must be able to read the set.
@@ -116,12 +116,16 @@ class LocalFileSystem:
                 os.unlink(name)
 
     def atomic_move(self, source, destination):
-        # Stage on the destination mount before rename (/run -> /etc).
-        self.write(destination, self.read(source))
+        # Stage on the destination mount before rename (/run -> /etc). Read raw
+        # bytes so a byte-exact .srs payload survives the move unchanged.
+        self.write(destination, Path(source).read_bytes())
         self.remove(source)
 
     def read(self, path):
         return Path(path).read_text()
+
+    def read_bytes(self, path):
+        return Path(path).read_bytes()
 
     def remove(self, path):
         Path(path).unlink(missing_ok=True)
@@ -252,6 +256,48 @@ def tunnel_policy_state_exists(filesystem):
     return True
 
 
+def srs_engine_validator(executor, binary: Path | str | None = None):
+    """Build a pre-promotion engine check for a downloaded SRS payload.
+
+    The bytes go to a scratch directory, never the activated store: a minimal
+    config loads them as a local ``binary`` rule-set and the pinned
+    ``sing-box check`` must accept it before the updater promotes the bytes.
+    A rejection therefore leaves the previous last-good file untouched.
+    """
+    binary_path = str(binary or tproxy_apply.TPROXY_VALIDATORS['singbox'][0])
+
+    def validate(payload: bytes, spec) -> None:
+        from .downloader import DownloadError
+        with tempfile.TemporaryDirectory(prefix='vs-router-srs-check-') as tmp:
+            rule_set = Path(tmp) / f'{spec.name}.srs'
+            config = Path(tmp) / 'check.json'
+            rule_set.write_bytes(payload)
+            config.write_text(json.dumps({
+                'outbounds': [{'type': 'direct', 'tag': 'direct'}],
+                'route': {
+                    'rules': [{'rule_set': [spec.name], 'action': 'route',
+                               'outbound': 'direct'}],
+                    'rule_set': [{'type': 'local', 'tag': spec.name,
+                                  'format': 'binary', 'path': str(rule_set)}],
+                },
+            }), encoding='utf-8')
+            result = executor.run([binary_path, 'check', '-c', str(config)], 15)
+            if getattr(result, 'returncode', 1) != 0:
+                raise DownloadError('download.srs_engine_invalid')
+
+    return validate
+
+
+def native_srs_validator(executor=None, binary=None):
+    """Pinned engine gate for SRS bytes, shared by apply and the agent RPC.
+
+    The updater used by ``update_source`` (manual and scheduled) must apply the
+    same promotion gate as an apply-driven materialization, otherwise an RPC
+    could install an unvalidated binary set over a known-good one.
+    """
+    return srs_engine_validator(executor or SubprocessExecutor(), binary)
+
+
 class ApplyEngine:
     def __init__(self, *, executor=None, filesystem=None, clock: Clock = time.time,
                  validators=None, reload_commands=None, panel_probe: Callable | None = None,
@@ -360,15 +406,21 @@ class ApplyEngine:
             raise ApplyError('agent.tproxy_tables_missing')
 
     def _materialize_rule_sets(self, version) -> None:
-        """Fetch and compile line-oriented sources before sing-box is installed.
+        """Fetch/validate every referenced rule set before sing-box is installed.
 
-        The generator emits local rule-set paths for these formats; the files
-        must exist before the configuration that references them is validated
-        or activated. Downloading stays inside the agent's typed updater with
-        the same SSRF/allowlist policy as manual refreshes.
+        The generator emits local paths for all formats (binary ``.srs`` kept
+        byte-exact, textual formats materialized as source documents). The file
+        must exist and be validated before the config referencing it is checked
+        or activated. Fetching stays inside the agent's typed updater with the
+        same SSRF/allowlist policy as manual refreshes.
         """
+        from ..validators import referenced_rule_sets
+        # A declared source that no rule matches is not part of the rendered
+        # policy. With many declarations on one host, fetching all of them on
+        # every apply turns a single unused/unreachable URL into a stuck apply.
+        referenced = referenced_rule_sets(version.configuration)
         sources = [source for source in version.configuration.rule_sets
-                   if source.format in ("text-domain", "text-cidr", "geosite", "geoip")]
+                   if source.name in referenced]
         if not sources:
             return
         import os
@@ -387,38 +439,36 @@ class ApplyEngine:
                          if ':' not in str(address).split('/', 1)[0]), None)
             if host:
                 fallback_binds.append((host, interface.name))
+        # Direct by default: an explicit operator override pins the fetch
+        # source. A client tunnel is used only for sources that opted into
+        # ``tunnel_fallback`` (see daemon's matching transport selection).
         bind_address = os.environ.get('VS_ROUTER_SOURCE_BIND_ADDRESS')
         bind_interface = os.environ.get('VS_ROUTER_SOURCE_BIND_INTERFACE')
-        if bind_address is None and bind_interface is None:
-            # Historical default path: the first declared client tunnel (on this
-            # product management may have no working internet route while a
-            # client tunnel does).
-            bind_interface = next((t.interface for t in version.configuration.tunnels
-                                   if t.role == 'client'), None)
-            bind_address = next((address for address, name in fallback_binds
-                                 if name == bind_interface), None)
         updater = SourceUpdater(builtin_sources=selected_catalog_sources(
             os.environ.get('VS_ROUTER_PRESET_SOURCE_KEYS', '')),
             bind_address=bind_address, bind_interface=bind_interface,
-            fallback_binds=fallback_binds)
+            fallback_binds=fallback_binds,
+            srs_validator=(srs_engine_validator(self.executor)
+                           if any(source.format == 'srs' for source in sources) else None))
         activated = {}
         for record in updater.status():
-            if record.get('status') == 'ok':
+            if record.get('status') in ('ok', 'not_modified'):
                 activated[record.get('name')] = (record.get('url'), record.get('format'))
         for source in sources:
             # An already activated set was validated when it was fetched. Refetching
             # it on every apply turns a source outage into a minutes-long apply, so
             # a set whose URL and format are unchanged is left to the scheduled
             # updater; only a new or changed source is materialized here.
-            active = active_rule_set_path(source.name)
+            kind = rule_set_kind(source.format)
+            active = active_rule_set_path(source.name, kind)
             if active.is_file() and activated.get(source.name) == (source.url, source.format):
                 continue
             try:
-                updater.update(name=source.name, url=source.url, kind='rule_set',
+                updater.update(name=source.name, url=source.url, kind=kind,
                                format=source.format, authorized=True,
                                max_bytes=source.max_bytes,
                                max_records=source.max_records,
-                               via_tunnels=source.tunnel_fallback)
+                               via_tunnels=getattr(source, 'tunnel_fallback', False))
             except (DownloadError, RuleSetError) as exc:
                 # A temporary source outage must not block an otherwise valid
                 # configuration apply. Keep using the last atomically activated

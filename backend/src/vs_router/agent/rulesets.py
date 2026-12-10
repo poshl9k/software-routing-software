@@ -239,6 +239,26 @@ def _check_srs(content: bytes) -> RuleSetInfo:
                        records=0, activatable=False, warnings=warnings)
 
 
+def validate_srs(content: bytes, profile: SourceProfile) -> RuleSetInfo:
+    """Strict SRS check applied before a downloaded payload is promoted.
+
+    :func:`validate_ruleset` deliberately reports ``.srs`` as recognized but
+    not activatable (that pure module has no pinned compiler). Promotion is a
+    different decision: a payload declared as ``srs`` must carry the sing-box
+    magic and respect the size cap, or it must never replace a working set.
+    The caller may layer an engine-level check on top of this guard.
+    """
+    if profile.format != "srs":
+        raise RuleSetError("ruleset.format_mismatch", "not an srs profile")
+    if len(content) > profile.max_bytes:
+        raise RuleSetError("ruleset.too_large", f"{len(content)} > {profile.max_bytes}")
+    if content[:len(SRS_MAGIC)] != SRS_MAGIC:
+        raise RuleSetError("ruleset.srs_magic_missing")
+    return RuleSetInfo(name=profile.name, format="srs",
+                       sha256=hashlib.sha256(content).hexdigest(),
+                       size=len(content), records=0, activatable=True)
+
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------

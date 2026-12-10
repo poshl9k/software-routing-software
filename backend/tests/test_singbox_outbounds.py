@@ -18,6 +18,7 @@ from vs_router.generators.singbox import (
     PLACEHOLDER_UUID,
     generate_singbox,
 )
+from vs_router.ruleset_paths import active_rule_set_path
 from vs_router.schema import ConfigurationVersion
 
 CIPHERTEXT = "gAAAAABm-encrypted-secret-blob"
@@ -250,24 +251,27 @@ def test_tproxy_outbound_on_a_non_route_action_is_rejected():
 
 
 def test_tproxy_rule_set_matcher():
-    # srs is the only format the pinned engine consumes natively; the declared
-    # source must surface as a remote route.rule_set entry (ADR-0031).
+    # A binary rule set is fetched/validated by the agent and referenced as a
+    # durable local file, never as an engine-side remote URL.
     source = {"name": "geo", "format": "srs", "url": "https://example.org/geo.srs"}
     generated = generate_singbox(version(tproxy={"rules": [{"name": "r", "rule_sets": ["geo"]}]},
                                         rule_sets=[source]))
     assert generated["route"]["rule_set"] == [
-        {"type": "remote", "tag": "geo", "format": "binary", "url": "https://example.org/geo.srs"}]
+        {"type": "local", "tag": "geo", "format": "binary",
+         "path": str(active_rule_set_path("geo", "srs"))}]
     assert generated["route"]["rules"] == [
         {"rule_set": ["geo"], "action": "route", "outbound": "direct"}]
 
 
-def test_tproxy_text_format_source_is_refused_at_render():
-    # text-domain needs agent-side materialization that does not exist; a
-    # matcher referencing it must fail closed, not silently never match.
+def test_tproxy_text_format_source_is_rendered_as_a_local_source():
+    # The agent materializes text sources into a sing-box source document at a
+    # stable local path; the matcher is not silently dropped.
     source = {"name": "geo", "format": "text-domain", "url": "https://example.org/geo.txt"}
-    with pytest.raises(ValueError, match="routing.ruleset_format"):
-        generate_singbox(version(tproxy={"rules": [{"name": "r", "rule_sets": ["geo"]}]},
-                                 rule_sets=[source]))
+    generated = generate_singbox(version(tproxy={"rules": [{"name": "r", "rule_sets": ["geo"]}]},
+                                        rule_sets=[source]))
+    assert generated["route"]["rule_set"] == [
+        {"type": "local", "tag": "geo", "format": "source",
+         "path": str(active_rule_set_path("geo"))}]
 
 
 def test_tproxy_route_ip_and_port_are_one_and_rule():
@@ -533,8 +537,8 @@ def test_dns_policy_passes_singbox_check(tmp_path):
     assert check.returncode == 0, check.stderr
 
 
-def test_remote_rule_sets_download_through_an_existing_client_tunnel():
-    """GitHub is reachable via the tunnel, not the management uplink."""
+def test_rule_set_is_local_not_an_engine_remote_url():
+    """Reachability is the agent's job; the engine only reads a durable file."""
     source = {"name": "geo", "format": "srs", "url": "https://example.org/geo.srs"}
     data = {"interfaces": [{"name": "wg1"}],
             "tunnels": [{"name": "client_vpn", "interface": "wg1", "role": "client",
@@ -549,6 +553,7 @@ def test_remote_rule_sets_download_through_an_existing_client_tunnel():
             "rule_sets": [source]}
     generated = generate_singbox(ConfigurationVersion.model_validate({"configuration": data}))
     assert generated["route"]["rule_set"][0] == {
-        "type": "remote", "tag": "geo", "format": "binary", "url": "https://example.org/geo.srs",
-        "download_detour": "routing-tunnel:client_vpn",
+        "type": "local", "tag": "geo", "format": "binary",
+        "path": str(active_rule_set_path("geo", "srs")),
     }
+    assert all("url" not in entry for entry in generated["route"]["rule_set"])

@@ -161,6 +161,113 @@ def test_list_addresses_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     from vs_router.agent.rpc import build_request
 
     monkeypatch.setattr(daemon.subprocess, 'run', Mock(side_effect=FileNotFoundError()))
-    result = daemon.dispatch(build_request('list_addresses').model_dump_json(),
+    result = daemon.dispatch(build_request('list_addresses', {}).model_dump_json(),
                              daemon.make_handlers(None, None))
     assert result.error.message == 'host.interfaces_unavailable'
+
+
+# ---------------------------------------------------------------------------
+# Source updater path selection (incident 10.10: no implicit first-tunnel pin)
+# ---------------------------------------------------------------------------
+
+SECRET = {'encrypted': True, 'ciphertext': 'gAAAA' + 'A' * 20}
+
+
+def _source_configuration(names):
+    from vs_router.schema import Configuration
+    interfaces = [{'name': name, 'addresses': [f'10.66.66.{10 + index}/32', 'fe80::1/64']}
+                  for index, name in enumerate(names)]
+    tunnels = [{'name': f'tun{index}', 'interface': name, 'role': 'client',
+                'protocol': 'wg', 'private_key': SECRET,
+                'endpoint': '198.51.100.1:51820', 'server_public_key': 'S' * 44}
+               for index, name in enumerate(names)]
+    tunnels.append({'name': 'public', 'interface': 'srv0', 'role': 'server',
+                    'protocol': 'wg', 'private_key': SECRET, 'listen_port': 51820})
+    return Configuration.model_validate(
+        {'interfaces': interfaces + [{'name': 'srv0', 'addresses': ['10.70.0.1/24']}],
+         'tunnels': tunnels}, context={'skip_domain_validation': True})
+
+
+def _source_database(names):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from vs_router.db import Base, ConfigurationRow
+    database = create_engine('sqlite://')
+    Base.metadata.create_all(database)
+    with Session(database) as db:
+        db.add(ConfigurationRow(id=1, status='confirmed',
+                                configuration=_source_configuration(names)))
+        db.commit()
+    return database
+
+
+class _SpyUpdater:
+    """Records what the daemon hands to the updater without touching the net."""
+
+    instances: list = []
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.fallbacks = kwargs.get('fallback_binds')
+        self.updates = []
+        self.instances.append(self)
+
+    def set_fallback_binds(self, binds):
+        self.fallbacks = list(binds)
+
+    def update(self, **kwargs):
+        self.updates.append(kwargs)
+        return {'name': kwargs.get('name')}
+
+    def status(self):
+        return []
+
+
+def _spy(monkeypatch):
+    from vs_router.agent import downloader
+    instances = []
+    monkeypatch.setattr(downloader, 'SourceUpdater',
+                        type('Spy', (_SpyUpdater,), {'instances': instances}))
+    monkeypatch.delenv('VS_ROUTER_SOURCE_BIND_ADDRESS', raising=False)
+    monkeypatch.delenv('VS_ROUTER_SOURCE_BIND_INTERFACE', raising=False)
+    return instances
+
+
+def test_source_updater_defaults_to_a_direct_path(monkeypatch):
+    instances = _spy(monkeypatch)
+    handlers = daemon.make_handlers(None, _source_database(['awg0', 'awg1']))
+    handlers['update_source'](name='ru', url='https://example.test/list', authorized=True)
+    spy = instances[0]
+    assert spy.kwargs['bind_address'] is None
+    assert spy.kwargs['bind_interface'] is None
+    assert spy.fallbacks == [('10.66.66.10', 'awg0'), ('10.66.66.11', 'awg1')]
+    assert spy.updates[0]['via_tunnels'] is False
+
+
+def test_explicit_bind_override_still_wins(monkeypatch):
+    instances = _spy(monkeypatch)
+    monkeypatch.setenv('VS_ROUTER_SOURCE_BIND_ADDRESS', '192.0.2.9')
+    monkeypatch.setenv('VS_ROUTER_SOURCE_BIND_INTERFACE', 'wan0')
+    handlers = daemon.make_handlers(None, _source_database(['awg0']))
+    handlers['update_source'](name='ru', url='https://example.test/list', authorized=True)
+    assert instances[0].kwargs['bind_address'] == '192.0.2.9'
+    assert instances[0].kwargs['bind_interface'] == 'wan0'
+
+
+def test_fallback_binds_are_refreshed_after_a_new_confirmed_version(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from vs_router.db import Base, ConfigurationRow
+    instances = _spy(monkeypatch)
+    database = _source_database(['awg0'])
+    handlers = daemon.make_handlers(None, database)
+    handlers['update_source'](name='first', url='https://example.test/a', authorized=True)
+    assert instances[0].fallbacks == [('10.66.66.10', 'awg0')]
+
+    with Session(database) as db:
+        db.add(ConfigurationRow(id=2, status='confirmed',
+                                configuration=_source_configuration(['awg0', 'awg1'])))
+        db.commit()
+    handlers['update_source'](name='second', url='https://example.test/b', authorized=True)
+    assert len(instances) == 1, 'the updater itself is memoized'
+    assert instances[0].fallbacks == [('10.66.66.10', 'awg0'), ('10.66.66.11', 'awg1')]
