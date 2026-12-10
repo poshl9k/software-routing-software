@@ -36,6 +36,17 @@ _PUBLIC_PORTAL_PATHS = frozenset({
     '/api/portal/me',
 })
 
+#: Public site routes of the shared bundle: the site host renders these paths
+#: from the same build the cabinet and the admin shell use, chosen by hostname
+#: in the client. They must load without a session, and the hashed assets they
+#: reference must load too — otherwise the site is an empty 404 page.
+_PUBLIC_SITE_PATHS = frozenset({'/news', '/wiki', '/downloads', '/support'})
+_PUBLIC_SITE_PREFIXES = ('/news/', '/wiki/')
+#: The root path is the entry of both the public site and the admin dashboard;
+#: the bundle decides which one to render. The cabinet redirects its root to
+#: /portal, so the portal role does not need it.
+_ROOT_ROLES = frozenset({'public', 'admin'})
+
 
 def normalize_host(value):
     """Lowercase Host/Origin host, dropping a trailing dot and a numeric port."""
@@ -131,9 +142,16 @@ def path_roles(path):
     # stay admin-only, while hashed JS/CSS assets carry no data and must load
     # for the cabinet to work at all.
     if path == '/assets' or path.startswith('/assets/'):
-        return frozenset({'portal', 'admin'})
+        return frozenset({'public', 'portal', 'admin'})
     if path == '/portal' or path.startswith('/portal/'):
         return frozenset({'portal', 'admin'})
+    # The public site's own routes: shell, deep links. The same bundle decides
+    # what to render by hostname, so serving the shell on the site host does not
+    # expose the admin tree — its paths stay admin-only below.
+    if path == '/':
+        return _ROOT_ROLES
+    if path in _PUBLIC_SITE_PATHS or path.startswith(_PUBLIC_SITE_PREFIXES):
+        return PUBLIC_ONLY
     # The bot and the admin-issued cabinet link land on /login#link=... (older
     # links) or /portal/login#link=... (current). Both are subscriber sign-in
     # screens, so the portal host must serve them; the admin form that shares

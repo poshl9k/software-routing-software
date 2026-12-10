@@ -222,13 +222,17 @@ def test_portal_prefixed_paths_and_assets_are_portal_scoped():
     assert path_roles('/portal') == cabinet
     assert path_roles('/portal/') == cabinet
     assert path_roles('/portal/devices/abc') == cabinet
-    assert path_roles('/assets/index-abc.js') == cabinet
+    assert path_roles('/assets/index-abc.js') == {'public', 'portal', 'admin'}
     # /login is the subscriber sign-in screen the bot links to.
     assert path_roles('/login') == cabinet
-    # The admin shell, its deep links and anything unknown stay admin-only.
-    for path in ('/', '/nodes', '/settings', '/portalish', '/assetsx/app.js'):
+    # The public site's own routes are the site host's; admin deep links and
+    # anything unknown stay admin-only.
+    assert path_roles('/') == {'public', 'admin'}
+    for path in ('/news', '/news/some-post', '/wiki', '/wiki/install',
+                 '/downloads', '/support'):
+        assert path_roles(path) == {'public'}, path
+    for path in ('/nodes', '/settings', '/portalish', '/assetsx/app.js', '/try-portal'):
         assert path_roles(path) == {'admin'}, path
-    assert path_roles('/try-portal') == {'admin'}
 
 
 def test_registered_route_map_is_explicitly_classified(monkeypatch):
@@ -344,14 +348,17 @@ async def test_admin_spa_shell_deeplinks_and_assets_require_admin_role(static_ap
             marker = 'admin-shell-asset' if path.endswith('.js') else 'admin shell'
             assert marker in served.text, (host, path, served.text)
 
-    # The public site host serves none of the SPA: it is a separate static site.
-    for path in SPA_PATHS:
+    # The public site host serves the same shell and bundle for its own routes
+    # (the bundle picks the public tree by hostname), but never an admin deep
+    # link: only the site's paths are public.
+    for path in ('/', '/assets/app.js'):
+        served = await request(client, 'vell-serv.xyz', 'GET', path)
+        assert served.status_code == 200, (path, served.text)
+    for path in ('/nodes', '/settings'):
         denied = await request(client, 'vell-serv.xyz', 'GET', path)
         assert denied.status_code == 404, (path, denied.text)
         assert code(denied) == 'host.route_not_allowed', (path, denied.text)
         assert denied.headers['cache-control'] == 'no-store'
-        assert 'admin shell' not in denied.text
-        assert 'admin-shell-asset' not in denied.text
 
     # The cabinet host serves only the /portal routes and the bundle assets the
     # cabinet needs; the admin shell and admin deep links stay closed there.
@@ -380,7 +387,7 @@ async def test_spoofed_host_and_path_cannot_reach_admin_spa(static_app):
         'X-Original-URL': '/assets/app.js',
         'X-Rewrite-URL': '/nodes',
     }
-    for path in SPA_PATHS:
+    for path in ('/nodes', '/settings'):
         spoofed = await request(client, 'vell-serv.xyz', 'GET', path,
                                 headers=spoof_headers)
         assert spoofed.status_code == 404, (path, spoofed.text)
@@ -412,12 +419,14 @@ async def test_unknown_api_never_falls_through_to_admin_spa(static_app):
 
 def test_path_roles_classifies_concrete_request_paths():
     """The gate passes request.url.path, not the registered route template."""
-    for path in ('/', '/nodes', '/{spa_path:path}'):
+    assert path_roles('/') == {'public', 'admin'}
+    assert path_roles('/{spa_path:path}') == {'admin'}
+    for path in ('/nodes', '/settings'):
         assert path_roles(path) == {'admin'}, path
     # The cabinet's own shell path and bundle assets are portal-scoped.
     assert path_roles('/portal/') == {'portal', 'admin'}
-    assert path_roles('/assets/app.js') == {'portal', 'admin'}
-    assert path_roles('/assets') == {'portal', 'admin'}
+    assert path_roles('/assets/app.js') == {'public', 'portal', 'admin'}
+    assert path_roles('/assets') == {'public', 'portal', 'admin'}
     assert path_roles('/health') == ALL_ROLES
     assert path_roles('/api/rulesets/main/1.yaml') == ALL_ROLES
     assert path_roles('/api/client/join') == {'public', 'portal'}

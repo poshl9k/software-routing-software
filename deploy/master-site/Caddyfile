@@ -8,17 +8,16 @@ my.poshl9k.ru {
 }
 
 vell-serv.xyz {
-	# Публичный API (контент, загрузки, поддержка, health) живёт в мастер-приложении.
-	@api path /api/* /health
-	reverse_proxy @api 127.0.0.1:8440
-	root * /var/www/vell-serv
 	encode gzip zstd
-	file_server
+	# Публичный сайт — тот же бандл мастера: приложение отдаёт index.html и
+	# ассеты, а на клиенте host решает, какой раздел показать. Отдельная
+	# статическая заглушка больше не нужна.
+	reverse_proxy 127.0.0.1:8440
 	header {
 		X-Content-Type-Options nosniff
 		Referrer-Policy no-referrer
 		Strict-Transport-Security "max-age=31536000"
-		Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'none'; frame-ancestors 'none'"
+		Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'"
 	}
 }
 
