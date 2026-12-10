@@ -1032,3 +1032,64 @@ test("public article renders markdown without executing raw html", async () => {
   expect(document.querySelector("img[src='x']")).toBeNull();
   expect(screen.getByText(/<img src="x"/)).toBeInTheDocument();
 });
+
+test("portal registration posts the signup and shows a neutral receipt", async () => {
+  setHost("my.vell-serv.xyz");
+  window.history.replaceState({}, "", "/portal/register");
+  const posted: unknown[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+    if (input === "/api/portal/email/register") {
+      posted.push(JSON.parse(String(init?.body)));
+      expect(init?.method).toBe("POST");
+      return new Response(JSON.stringify({ status: "queued" }), { status: 202 });
+    }
+    throw new Error(`Unexpected request ${input}`);
+  }));
+  render(<App />);
+  await userEvent.type(screen.getByRole("textbox", { name: "Как к вам обращаться" }), "Анна");
+  await userEvent.type(screen.getByRole("textbox", { name: "Электронная почта" }), "anna@example.test");
+  await userEvent.type(screen.getByLabelText(/^Пароль/), "Str0ng-passphrase");
+  await userEvent.type(screen.getByLabelText(/Повторите пароль/), "Str0ng-passphrase");
+  await userEvent.click(screen.getByRole("button", { name: "Зарегистрироваться" }));
+  expect(await screen.findByText(/Если адрес свободен/)).toBeInTheDocument();
+  expect(posted).toEqual([{ email: "anna@example.test", display_name: "Анна",
+    password: "Str0ng-passphrase" }]);
+});
+
+test("registration reports a disabled mailer instead of pretending to send", async () => {
+  setHost("my.vell-serv.xyz");
+  window.history.replaceState({}, "", "/portal/register");
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    if (input === "/api/portal/email/register") return new Response(JSON.stringify({
+      error: { code: "portal.email_unavailable", message: "portal.email_unavailable", details: [] },
+    }), { status: 503 });
+    throw new Error(`Unexpected request ${input}`);
+  }));
+  render(<App />);
+  await userEvent.type(screen.getByRole("textbox", { name: "Как к вам обращаться" }), "Анна");
+  await userEvent.type(screen.getByRole("textbox", { name: "Электронная почта" }), "anna@example.test");
+  await userEvent.type(screen.getByLabelText(/^Пароль/), "Str0ng-passphrase");
+  await userEvent.type(screen.getByLabelText(/Повторите пароль/), "Str0ng-passphrase");
+  await userEvent.click(screen.getByRole("button", { name: "Зарегистрироваться" }));
+  expect(await screen.findByText(/не настроена отправка писем/)).toBeInTheDocument();
+});
+
+test("the emailed registration link is consumed once and offers password login", async () => {
+  setHost("my.vell-serv.xyz");
+  window.history.replaceState({}, "", "/portal/register/confirm#token=one-time-signup");
+  const calls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+    calls.push(input);
+    if (input === "/api/portal/email/register/confirm") {
+      expect(JSON.parse(String(init?.body))).toEqual({ token: "one-time-signup" });
+      return new Response(null, { status: 204 });
+    }
+    throw new Error(`Unexpected request ${input}`);
+  }));
+  render(<App />);
+  expect(await screen.findByText(/Аккаунт создан/)).toBeInTheDocument();
+  expect(window.location.hash).toBe("");
+  expect(calls.filter((url) => url === "/api/portal/email/register/confirm")).toHaveLength(1);
+  expect(screen.getByRole("link", { name: "Войти по паролю" }))
+    .toHaveAttribute("href", "/portal/login?method=password");
+});

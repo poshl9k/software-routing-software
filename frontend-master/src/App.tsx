@@ -5,7 +5,7 @@ import { MasterApiError, masterApi } from "./api";
 import { NodesPage, RuleSetsPage, SubscribersPage, TariffsPage } from "./pages";
 import { EditorialPage } from "./Editorial";
 import { TelegramPage } from "./TelegramPage";
-import { MagicSignIn, PortalEmailConfirm, PortalHome, PortalLogin, PortalPasswordForgot, PortalPasswordReset } from "./SubscriberPortal";
+import { MagicSignIn, PortalEmailConfirm, PortalHome, PortalLogin, PortalPasswordForgot, PortalPasswordReset, PortalRegister, PortalRegisterConfirm } from "./SubscriberPortal";
 import { takeMagicProof, takePortalLink } from "./magic";
 import { hostMode } from "./host";
 import { PublicSite } from "./PublicSite";
@@ -88,10 +88,7 @@ function takeFragmentProof(pathname: string): string | null {
   return tokens.length === 1 && tokens[0] ? tokens[0] : null;
 }
 
-function AppRoutes({ magicProof, portalLink, emailProof, resetProof }: {
-  magicProof: string | null; portalLink: string | null; emailProof: string | null;
-  resetProof: string | null;
-}) {
+function AppRoutes({ magicProof, portalLink, emailProof, resetProof, registerProof }: ProofProps) {
   return <Routes>
     <Route path="/login" element={magicProof !== null ? <MagicSignIn proof={magicProof} kind="magic" />
       : portalLink !== null ? <MagicSignIn proof={portalLink} kind="link" /> : <AuthForm />} />
@@ -100,6 +97,8 @@ function AppRoutes({ magicProof, portalLink, emailProof, resetProof }: {
     <Route path="/portal/password/forgot" element={<PortalPasswordForgot />} />
     <Route path="/portal/password/reset" element={<PortalPasswordReset token={resetProof} />} />
     <Route path="/portal/email/confirm" element={<PortalEmailConfirm token={emailProof} />} />
+    <Route path="/portal/register" element={<PortalRegister />} />
+    <Route path="/portal/register/confirm" element={<PortalRegisterConfirm token={registerProof} />} />
     <Route path="/portal" element={<PortalHome />} />
     <Route path="/setup" element={<AuthForm setup />} />
     <Route path="/" element={<Dashboard />} />
@@ -109,12 +108,12 @@ function AppRoutes({ magicProof, portalLink, emailProof, resetProof }: {
 
 type ProofProps = {
   magicProof: string | null; portalLink: string | null; emailProof: string | null;
-  resetProof: string | null;
+  resetProof: string | null; registerProof: string | null;
 };
 
 // Cabinet host: the bot's /login proofs and the password flow are the entry,
 // but none of the master screens (or the admin password form) are reachable.
-function PortalRoutes({ magicProof, portalLink, emailProof, resetProof }: ProofProps) {
+function PortalRoutes({ magicProof, portalLink, emailProof, resetProof, registerProof }: ProofProps) {
   const signIn = magicProof !== null ? <MagicSignIn proof={magicProof} kind="magic" />
     : portalLink !== null ? <MagicSignIn proof={portalLink} kind="link" />
     : <PortalLogin />;
@@ -124,6 +123,8 @@ function PortalRoutes({ magicProof, portalLink, emailProof, resetProof }: ProofP
     <Route path="/portal/password/forgot" element={<PortalPasswordForgot />} />
     <Route path="/portal/password/reset" element={<PortalPasswordReset token={resetProof} />} />
     <Route path="/portal/email/confirm" element={<PortalEmailConfirm token={emailProof} />} />
+    <Route path="/portal/register" element={<PortalRegister />} />
+    <Route path="/portal/register/confirm" element={<PortalRegisterConfirm token={registerProof} />} />
     <Route path="/portal" element={<PortalHome />} />
     <Route path="/" element={<Navigate to="/login" replace />} />
     <Route path="*" element={<Navigate to="/login" replace />} />
@@ -133,9 +134,10 @@ function PortalRoutes({ magicProof, portalLink, emailProof, resetProof }: ProofP
 export function App({ magicProof, portalLink, host }: { magicProof?: string | null; portalLink?: string | null; host?: string }) {
   const [emailProof] = useState(() => takeFragmentProof("/portal/email/confirm"));
   const [resetProof] = useState(() => takeFragmentProof("/portal/password/reset"));
+  const [registerProof] = useState(() => takeFragmentProof("/portal/register/confirm"));
   const proof = magicProof === undefined ? takeMagicProof() : magicProof;
   const link = portalLink === undefined ? takePortalLink() : portalLink;
-  const proofs = { magicProof: proof, portalLink: link, emailProof, resetProof };
+  const proofs = { magicProof: proof, portalLink: link, emailProof, resetProof, registerProof };
   const hostname = host ?? window.location.hostname;
   const mode = hostMode(hostname);
   return <ThemeProvider theme={theme}><GlobalStyles styles={globalStyles} /><BrowserRouter>

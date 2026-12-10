@@ -43,7 +43,9 @@ export function PortalLogin() {
     } finally { setBusy(false); }
   }
   return <Page title="Личный кабинет">
-    <Alert severity="info" role="note">Откройте ссылку из Telegram-бота, чтобы войти в кабинет.</Alert>
+    <Alert severity="info" role="note">
+      Откройте ссылку из Telegram-бота, чтобы войти в кабинет, — или войдите по почте и паролю.
+    </Alert>
     {params.get("method") === "password" ? <Box component="form" onSubmit={submit}
       className="form" sx={{ maxWidth: 440, mt: 3 }} aria-busy={busy}>
       <TextField label="Имя абонента" name="username" autoComplete="username" required fullWidth
@@ -53,7 +55,11 @@ export function PortalLogin() {
       <ErrorNotice error={error} />
       <Button type="submit" variant="contained" disabled={busy}>{busy ? "Вход…" : "Войти"}</Button>
       <Button component={Link} to="/portal/password/forgot">Забыли пароль?</Button>
-    </Box> : <Button component={Link} to={PASSWORD_LOGIN_PATH} variant="contained" sx={{ mt: 3 }}>Войти по паролю</Button>}
+      <Button component={Link} to="/portal/register">Создать аккаунт по почте</Button>
+    </Box> : <Stack spacing={2} sx={{ mt: 3, alignItems: "flex-start" }}>
+      <Button component={Link} to={PASSWORD_LOGIN_PATH} variant="contained">Войти по паролю</Button>
+      <Button component={Link} to="/portal/register">Создать аккаунт по почте</Button>
+    </Stack>}
   </Page>;
 }
 
@@ -149,6 +155,108 @@ export function PortalEmailConfirm({ token }: { token: string | null }) {
       {confirmed && <Alert severity="success" role="status">Почта подтверждена.</Alert>}
       {!confirmed && !error && <CircularProgress aria-label="Подтверждение почты" />}
       <Button component={Link} to="/portal" sx={{ mt: 2 }}>Открыть кабинет</Button>
+    </Box>
+  </Page>;
+}
+
+export function PortalRegister() {
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const password = String(data.get("password") ?? "");
+    if (password !== String(data.get("confirm") ?? "")) {
+      setError("Пароли не совпадают");
+      return;
+    }
+    setBusy(true); setError(null);
+    try {
+      await portalApi.register({
+        email: String(data.get("email") ?? "").trim(),
+        display_name: String(data.get("display_name") ?? "").trim(),
+        password,
+      });
+      form.reset();
+      setSent(true);
+    } catch (reason) {
+      if (reason instanceof MasterApiError && reason.code === "portal.email_unavailable") {
+        setError("Регистрация по почте пока недоступна: на сервере не настроена отправка писем.");
+      } else if (reason instanceof MasterApiError && reason.status === 429) {
+        setError("Слишком много попыток. Попробуйте позже.");
+      } else {
+        setError("Не удалось отправить письмо. Проверьте адрес и попробуйте позже.");
+      }
+    } finally { setBusy(false); }
+  }
+
+  if (sent) return <Page title="Проверьте почту">
+    <Stack spacing={2} sx={{ maxWidth: 440 }}>
+      <Alert severity="success" role="status">
+        Если адрес свободен, на него отправлено письмо со ссылкой. Ссылка одноразовая и живёт 30 минут.
+      </Alert>
+      <Alert severity="info" role="note">
+        Аккаунт появится только после перехода по ссылке. Пароль вы задали на этом шаге.
+      </Alert>
+      <Button component={Link} to={PASSWORD_LOGIN_PATH} variant="contained">Войти по паролю</Button>
+      <Button onClick={() => navigate("/portal/register")}>Изменить адрес</Button>
+    </Stack>
+  </Page>;
+
+  return <Page title="Регистрация по почте">
+    <Box component="form" onSubmit={submit} className="form" sx={{ maxWidth: 440 }} aria-busy={busy}>
+      <Alert severity="info" role="note">
+        Почта — логин и канал восстановления доступа. Telegram не обязателен; привязать его можно позже в кабинете.
+      </Alert>
+      <TextField label="Как к вам обращаться" name="display_name" autoComplete="name" required fullWidth
+        inputProps={{ maxLength: 64 }} disabled={busy} />
+      <TextField label="Электронная почта" name="email" type="email" autoComplete="email" required fullWidth
+        inputProps={{ maxLength: 254 }} disabled={busy} />
+      <TextField label="Пароль" name="password" type="password" autoComplete="new-password" required fullWidth
+        inputProps={{ minLength: 12, maxLength: 1024 }} helperText="Минимум 12 символов" disabled={busy} />
+      <TextField label="Повторите пароль" name="confirm" type="password" autoComplete="new-password"
+        required fullWidth inputProps={{ minLength: 12, maxLength: 1024 }} disabled={busy} />
+      <ErrorNotice error={error} />
+      <Button type="submit" variant="contained" disabled={busy}>{busy ? "Отправка…" : "Зарегистрироваться"}</Button>
+      <Button component={Link} to={PASSWORD_LOGIN_PATH}>У меня уже есть аккаунт</Button>
+    </Box>
+  </Page>;
+}
+
+export function PortalRegisterConfirm({ token }: { token: string | null }) {
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState<string | null>(
+    token ? null : "Ссылка недействительна. Запросите новое письмо в форме регистрации.");
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+    // One-shot proof: defer past StrictMode's development effect replay, as the
+    // magic sign-in and email confirmation screens do.
+    const timer = window.setTimeout(() => {
+      void portalApi.confirmRegistration(token).then(() => {
+        if (!cancelled) setDone(true);
+      }).catch(() => {
+        if (!cancelled) setError("Ссылка недействительна или истекла. Запросите новое письмо.");
+      });
+    }, 0);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [token]);
+  return <Page title="Подтверждение регистрации">
+    <Box sx={{ maxWidth: 440 }}>
+      <ErrorNotice error={error} />
+      {done && <Alert severity="success" role="status">
+        Аккаунт создан. Войдите с почтой и паролем — тариф и устройства появятся в кабинете.
+      </Alert>}
+      {!done && !error && <CircularProgress aria-label="Подтверждение регистрации" />}
+      {done && <Button component={Link} to={PASSWORD_LOGIN_PATH} variant="contained" sx={{ mt: 2 }}>
+        Войти по паролю
+      </Button>}
+      {!done && <Button component={Link} to="/portal/register" sx={{ mt: 2 }}>Зарегистрироваться заново</Button>}
     </Box>
   </Page>;
 }

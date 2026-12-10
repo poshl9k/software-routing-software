@@ -125,6 +125,11 @@ export const portalApi = {
   login: (username: string, password: string) => masterRequest<PortalAccount>("/api/portal/login", {
     method: "POST", body: JSON.stringify({ username, password }),
   }),
+  register: (body: { email: string; display_name: string; password: string }) =>
+    masterRequest<{ status: string }>("/api/portal/email/register",
+      { method: "POST", body: JSON.stringify(body) }),
+  confirmRegistration: (token: string) => masterRequest<void>(
+    "/api/portal/email/register/confirm", { method: "POST", body: JSON.stringify({ token }) }),
   loginLink: (token: string) => masterRequest<PortalAccount>("/api/portal/login/link", {
     method: "POST", body: JSON.stringify({ token }),
   }),
