@@ -99,7 +99,7 @@ export function PortalTelegramCode() {
       if (reason instanceof MasterApiError && reason.status === 429) {
         setError("Слишком много попыток. Подождите пару минут.");
       } else if (reason instanceof MasterApiError && reason.status === 401) {
-        setError("Код не подошёл или истёк. Получите новый в боте: /login");
+        setError("Код не подошёл или истёк. Получите новый в боте: /login-code");
       } else {
         setError("Не удалось войти. Попробуйте позже.");
       }
@@ -109,8 +109,8 @@ export function PortalTelegramCode() {
     <Typography component="h2" variant="h6">Вход через Telegram</Typography>
     <Typography variant="body2" color="text.secondary">
       {bot?.bot_username
-        ? <>Откройте бота <strong>@{bot.bot_username}</strong> и отправьте /login — он пришлёт восьмизначный код. Код действует две минуты.</>
-        : <>Отправьте боту команду /login — он пришлёт восьмизначный код. Код действует две минуты.</>}
+        ? <>Откройте бота <strong>@{bot.bot_username}</strong> и отправьте /login-code — он пришлёт восьмизначный код. Код действует две минуты.</>
+        : <>Отправьте боту команду /login-code — он пришлёт восьмизначный код. Код действует две минуты.</>}
     </Typography>
     {bot?.bot_url && <Button component="a" href={bot.bot_url} target="_blank" rel="noopener noreferrer"
       variant="outlined" sx={{ alignSelf: "flex-start" }}>Открыть бота</Button>}
@@ -271,7 +271,7 @@ export function PortalRegister() {
     <Box component="form" onSubmit={submit} className="form" sx={{ maxWidth: 440 }} aria-busy={busy}>
       <Alert severity="info" role="note">
         Почта — логин и канал восстановления доступа. Telegram не обязателен; привязать его можно позже в кабинете.
-        Если аккаунт уже есть в боте, войти можно без почты — на экране входа введите код из бота (/login).
+        Если аккаунт уже есть в боте, войти можно без почты — на экране входа введите код из бота (/login-code).
       </Alert>
       <TextField label="Как к вам обращаться" name="display_name" autoComplete="name" required fullWidth
         inputProps={{ maxLength: 64 }} disabled={busy} />
