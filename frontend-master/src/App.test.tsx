@@ -1093,3 +1093,41 @@ test("the emailed registration link is consumed once and offers password login",
   expect(screen.getByRole("link", { name: "Войти по паролю" }))
     .toHaveAttribute("href", "/portal/login?method=password");
 });
+
+test("the cabinet sign-in accepts a bot-issued telegram code", async () => {
+  setHost("my.vell-serv.xyz");
+  window.history.replaceState({}, "", "/portal/login");
+  const posts: unknown[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+    if (input === "/api/portal/login/telegram") {
+      posts.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ id: 3, display_name: "Анна" }), { status: 200 });
+    }
+    if (input === "/api/portal/me") return new Response(JSON.stringify({
+      account: { id: 3, display_name: "Анна" }, subscription: null,
+    }), { status: 200 });
+    if (input === "/api/portal/devices") return new Response(JSON.stringify({ devices: [] }), { status: 200 });
+    throw new Error(`Unexpected request ${input}`);
+  }));
+  render(<App />);
+  await userEvent.type(await screen.findByRole("textbox", { name: "Код из бота" }), "12345678");
+  await userEvent.click(screen.getByRole("button", { name: "Войти по коду" }));
+  expect(await screen.findByRole("heading", { name: "Здравствуйте, Анна" })).toBeInTheDocument();
+  expect(posts).toEqual([{ code: "12345678" }]);
+});
+
+test("a wrong telegram code is rejected without a session", async () => {
+  setHost("my.vell-serv.xyz");
+  window.history.replaceState({}, "", "/portal/login");
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    if (input === "/api/portal/login/telegram") return new Response(JSON.stringify({
+      error: { code: "auth.invalid_credentials", message: "auth.invalid_credentials", details: [] },
+    }), { status: 401 });
+    throw new Error(`Unexpected request ${input}`);
+  }));
+  render(<App />);
+  await userEvent.type(await screen.findByRole("textbox", { name: "Код из бота" }), "00000000");
+  await userEvent.click(screen.getByRole("button", { name: "Войти по коду" }));
+  expect(await screen.findByText(/Код не подошёл или истёк/)).toBeInTheDocument();
+  expect(window.location.pathname).toBe("/portal/login");
+});

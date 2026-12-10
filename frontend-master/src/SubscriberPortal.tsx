@@ -56,11 +56,55 @@ export function PortalLogin() {
       <Button type="submit" variant="contained" disabled={busy}>{busy ? "Вход…" : "Войти"}</Button>
       <Button component={Link} to="/portal/password/forgot">Забыли пароль?</Button>
       <Button component={Link} to="/portal/register">Создать аккаунт по почте</Button>
-    </Box> : <Stack spacing={2} sx={{ mt: 3, alignItems: "flex-start" }}>
-      <Button component={Link} to={PASSWORD_LOGIN_PATH} variant="contained">Войти по паролю</Button>
-      <Button component={Link} to="/portal/register">Создать аккаунт по почте</Button>
+      <PortalTelegramCode />
+    </Box> : <Stack spacing={3} sx={{ mt: 3, alignItems: "stretch" }}>
+      <Button component={Link} to={PASSWORD_LOGIN_PATH} variant="contained" sx={{ alignSelf: "flex-start" }}>Войти по паролю</Button>
+      <Button component={Link} to="/portal/register" sx={{ alignSelf: "flex-start" }}>Создать аккаунт по почте</Button>
+      <PortalTelegramCode />
     </Stack>}
   </Page>;
+}
+
+export function PortalTelegramCode() {
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const form = event.currentTarget;
+    const code = String(new FormData(form).get("code") ?? "").replace(/\s+/g, "");
+    if (!/^[0-9]{8}$/.test(code)) {
+      setError("Код состоит из восьми цифр");
+      return;
+    }
+    setBusy(true); setError(null);
+    try {
+      await portalApi.loginTelegram(code);
+      form.reset();
+      navigate("/portal", { replace: true });
+    } catch (reason) {
+      (form.elements.namedItem("code") as HTMLInputElement | null)?.focus();
+      if (reason instanceof MasterApiError && reason.status === 429) {
+        setError("Слишком много попыток. Подождите пару минут.");
+      } else if (reason instanceof MasterApiError && reason.status === 401) {
+        setError("Код не подошёл или истёк. Получите новый в боте: /login");
+      } else {
+        setError("Не удалось войти. Попробуйте позже.");
+      }
+    } finally { setBusy(false); }
+  }
+  return <Box component="form" onSubmit={submit} className="form" sx={{ maxWidth: 440 }} aria-busy={busy}>
+    <Typography component="h2" variant="h6">Вход через Telegram</Typography>
+    <Typography variant="body2" color="text.secondary">
+      Отправьте боту команду /login — он пришлёт восьмизначный код. Код действует две минуты.
+    </Typography>
+    <TextField label="Код из бота" name="code" required fullWidth
+      inputProps={{ inputMode: "numeric", autoComplete: "one-time-code", maxLength: 8, pattern: "[0-9]{8}" }}
+      helperText="Восемь цифр" disabled={busy} />
+    <ErrorNotice error={error} />
+    <Button type="submit" variant="contained" disabled={busy}>{busy ? "Проверка…" : "Войти по коду"}</Button>
+  </Box>;
 }
 
 export function PortalPasswordForgot() {
@@ -212,6 +256,7 @@ export function PortalRegister() {
     <Box component="form" onSubmit={submit} className="form" sx={{ maxWidth: 440 }} aria-busy={busy}>
       <Alert severity="info" role="note">
         Почта — логин и канал восстановления доступа. Telegram не обязателен; привязать его можно позже в кабинете.
+        Если аккаунт уже есть в боте, войти можно без почты — на экране входа введите код из бота (/login).
       </Alert>
       <TextField label="Как к вам обращаться" name="display_name" autoComplete="name" required fullWidth
         inputProps={{ maxLength: 64 }} disabled={busy} />

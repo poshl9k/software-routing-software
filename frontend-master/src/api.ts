@@ -130,6 +130,8 @@ export const portalApi = {
       { method: "POST", body: JSON.stringify(body) }),
   confirmRegistration: (token: string) => masterRequest<void>(
     "/api/portal/email/register/confirm", { method: "POST", body: JSON.stringify({ token }) }),
+  loginTelegram: (code: string) => masterRequest<PortalAccount>(
+    "/api/portal/login/telegram", { method: "POST", body: JSON.stringify({ code }) }),
   loginLink: (token: string) => masterRequest<PortalAccount>("/api/portal/login/link", {
     method: "POST", body: JSON.stringify({ token }),
   }),
