@@ -1,7 +1,8 @@
-import { Alert, Box, Button, CircularProgress, Link as MuiLink, Stack, TextField, Typography } from "@mui/material";
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Alert, Box, Button, Card, Chip, CircularProgress, Link as MuiLink, Stack, TextField, Typography } from "@mui/material";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, Navigate, Route, Routes, useParams } from "react-router-dom";
-import { publicApi, type PublicContentItem, type PublicContentKind, type PublicDownloads } from "./api";
+import { publicApi, type PublicContentItem, type PublicContentKind, type PublicDownloads, type PublicRelease } from "./api";
+import { Markdown } from "./markdown";
 
 // Public shell: neutral copy only. No tariffs, prices, promises or marketing
 // claims live here — published documents come from the content API.
@@ -13,31 +14,41 @@ const NAV = [
   { to: "/support", label: "Поддержка" },
 ] as const;
 
-const SECTIONS = NAV.filter((item) => item.to !== "/");
+const SECTIONS = [
+  { to: "/news", title: "Новости", text: "Что меняется в сервисе и когда." },
+  { to: "/wiki", title: "Инструкции", text: "Как подключить устройство шаг за шагом." },
+  { to: "/downloads", title: "Загрузки", text: "Клиенты для телефона и компьютера." },
+  { to: "/support", title: "Поддержка", text: "Написать нам, если что-то не работает." },
+] as const;
 
 function Loading() {
   return <Box className="loading"><CircularProgress /></Box>;
 }
 
-function Page({ title, children }: { title: string; children: ReactNode }) {
-  return <Stack spacing={2}>
-    <Typography component="h1" variant="h1" sx={{ fontSize: { xs: "2rem", sm: "3rem" } }}>{title}</Typography>
-    {children}
+function formatDate(value: string | null | undefined): string {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? ""
+    : date.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" });
+}
+
+function excerpt(body: string): string {
+  const plain = (body ?? "").split(/\r?\n/)
+    .map((line) => line.replace(/^#{1,3}\s+/, "").replace(/^[-*]\s+/, "").trim())
+    .filter(Boolean).join(" ");
+  return plain.length > 180 ? `${plain.slice(0, 180).trimEnd()}…` : plain;
+}
+
+function PageHead({ title, lead }: { title: string; lead?: string }) {
+  return <Stack spacing={1} sx={{ mb: 4 }}>
+    <Typography component="h1" variant="h1" sx={{ fontSize: { xs: "2rem", sm: "2.6rem" }, letterSpacing: "-0.02em" }}>
+      {title}
+    </Typography>
+    {lead && <Typography color="text.secondary" sx={{ maxWidth: 640 }}>{lead}</Typography>}
   </Stack>;
 }
 
-function Home() {
-  return <Page title="Сервис доступа">
-    <Typography>Разделы сайта</Typography>
-    <Stack component="ul" spacing={1}>
-      {SECTIONS.map((item) => <Box component="li" key={item.to}>
-        <Button component={Link} to={item.to}>{item.label}</Button>
-      </Box>)}
-    </Stack>
-  </Page>;
-}
-
-function ContentList({ kind, title }: { kind: PublicContentKind; title: string }) {
+function useContent(kind: PublicContentKind) {
   const [items, setItems] = useState<PublicContentItem[] | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -50,19 +61,87 @@ function ContentList({ kind, title }: { kind: PublicContentKind; title: string }
     );
     return () => { active = false; };
   }, [kind]);
-  return <Page title={title}>
-    {items === null ? <Loading /> : failed ? (
-      <Alert severity="error">Не удалось загрузить документы.</Alert>
-    ) : items.length === 0 ? (
-      <Alert severity="info">Пока ничего не опубликовано</Alert>
-    ) : (
-      <Stack component="ul" spacing={1}>
-        {items.map((item) => <Box component="li" key={item.slug}>
-          <Button component={Link} to={`/${kind}/${item.slug}`}>{item.title || item.slug}</Button>
-        </Box>)}
+  return { items, failed };
+}
+
+function ContentCards({ kind, items }: { kind: PublicContentKind; items: PublicContentItem[] }) {
+  return <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", md: "1fr 1fr" } }}>
+    {items.map((item) => <Card key={item.slug} elevation={0} sx={{ p: 3, border: 1, borderColor: "divider",
+      background: "rgba(255,255,255,.012)", transition: "border-color .15s ease, transform .15s ease",
+      "&:hover": { borderColor: "primary.main", transform: "translateY(-1px)" } }}>
+      <MuiLink component={Link} to={`/${kind}/${item.slug}`} underline="none" color="inherit">
+        <Stack spacing={1.5}>
+          <Typography component="h2" sx={{ fontSize: 19, fontWeight: 650, letterSpacing: "-0.01em" }}>
+            {item.title || item.slug}
+          </Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.6 }}>
+            {excerpt(item.body)}
+          </Typography>
+          <Typography variant="caption" color="text.secondary">
+            {formatDate(item.published_at) || `версия ${item.revision}`}
+          </Typography>
+        </Stack>
+      </MuiLink>
+    </Card>)}
+  </Box>;
+}
+
+function EmptyState({ text }: { text: string }) {
+  return <Alert severity="info" sx={{ background: "rgba(255,255,255,.02)" }}>{text}</Alert>;
+}
+
+function Home() {
+  const news = useContent("news");
+  const latest = (news.items ?? []).slice(0, 2);
+  return <Stack spacing={6}>
+    <Box component="section">
+      <Chip label="Сервис доступа" size="small" sx={{ mb: 2, background: "rgba(113,112,255,.12)", color: "primary.main" }} />
+      <Typography component="h1" variant="h1"
+        sx={{ fontSize: { xs: "2.2rem", sm: "3.2rem" }, lineHeight: 1.1, letterSpacing: "-0.025em", maxWidth: 760 }}>
+        Сервис доступа
+      </Typography>
+      <Typography color="text.secondary" sx={{ mt: 2, maxWidth: 620, fontSize: { xs: 16, sm: 17 }, lineHeight: 1.65 }}>
+        Новости, инструкции по подключению и клиенты для ваших устройств — в одном месте.
+        Вход в личный кабинет — по ссылке в правом верхнем углу.
+      </Typography>
+      <Stack direction="row" spacing={2} sx={{ mt: 4, flexWrap: "wrap" }}>
+        <Button component={Link} to="/wiki" variant="contained" size="large" sx={{ px: 3 }}>Как подключиться</Button>
+        <Button component={Link} to="/downloads" variant="outlined" size="large" sx={{ px: 3 }}>Скачать клиент</Button>
       </Stack>
-    )}
-  </Page>;
+    </Box>
+
+    <Box component="section">
+      <Typography component="h2" variant="h6" sx={{ mb: 2, fontWeight: 650 }}>Разделы</Typography>
+      <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" } }}>
+        {SECTIONS.map((item) => <Card key={item.to} elevation={0} sx={{ p: 2.5, border: 1, borderColor: "divider",
+          background: "rgba(255,255,255,.012)", "&:hover": { borderColor: "primary.main" } }}>
+          <MuiLink component={Link} to={item.to} underline="none" color="inherit">
+            <Typography sx={{ fontWeight: 650, mb: 0.5 }}>{item.title}</Typography>
+            <Typography variant="body2" color="text.secondary">{item.text}</Typography>
+          </MuiLink>
+        </Card>)}
+      </Box>
+    </Box>
+
+    {latest.length > 0 && <Box component="section">
+      <Stack direction="row" alignItems="baseline" spacing={2} sx={{ mb: 2 }}>
+        <Typography component="h2" variant="h6" sx={{ fontWeight: 650 }}>Последние новости</Typography>
+        <Box sx={{ flex: 1 }} />
+        <MuiLink component={Link} to="/news" underline="hover" variant="body2">Все новости</MuiLink>
+      </Stack>
+      <ContentCards kind="news" items={latest} />
+    </Box>}
+  </Stack>;
+}
+
+function ContentList({ kind, title, lead }: { kind: PublicContentKind; title: string; lead: string }) {
+  const { items, failed } = useContent(kind);
+  return <Box>
+    <PageHead title={title} lead={lead} />
+    {items === null ? <Loading /> : failed ? <Alert severity="error">Не удалось загрузить материалы.</Alert>
+      : items.length === 0 ? <EmptyState text="Пока ничего не опубликовано" />
+      : <ContentCards kind={kind} items={items} />}
+  </Box>;
 }
 
 function ContentPage({ kind }: { kind: PublicContentKind }) {
@@ -81,12 +160,40 @@ function ContentPage({ kind }: { kind: PublicContentKind }) {
     return () => { active = false; };
   }, [kind, slug]);
   if (state === "loading") return <Loading />;
-  if (state === "missing") return <Page title="Документ"><Alert severity="info">Документ не найден</Alert></Page>;
-  // Body is rendered as a plain text node, never as HTML, so published content
-  // cannot inject markup, scripts or event handlers into the public page.
-  return <Page title={doc?.title || ""}>
-    <Typography component="div" sx={{ whiteSpace: "pre-wrap" }}>{doc?.body ?? ""}</Typography>
-  </Page>;
+  if (state === "missing") return <Box>
+    <PageHead title="Материал не найден" />
+    <Alert severity="info">Возможно, он снят с публикации.</Alert>
+    <Button component={Link} to={`/${kind}`} sx={{ mt: 3 }}>← Ко всем материалам</Button>
+  </Box>;
+  // The body is rendered by the safe Markdown component: React escapes text and
+  // only http(s)/mailto links become anchors, so published content cannot inject
+  // markup, scripts or event handlers into the page.
+  return <Box component="article" sx={{ maxWidth: 720 }}>
+    <MuiLink component={Link} to={`/${kind}`} underline="hover" variant="body2" color="text.secondary">
+      ← {kind === "news" ? "Новости" : "Инструкции"}
+    </MuiLink>
+    <Typography component="h1" variant="h1"
+      sx={{ fontSize: { xs: "1.9rem", sm: "2.5rem" }, mt: 2, mb: 1, letterSpacing: "-0.02em" }}>
+      {doc?.title || ""}
+    </Typography>
+    <Typography variant="caption" color="text.secondary">
+      {formatDate(doc?.published_at)}{doc?.revision ? ` · версия ${doc.revision}` : ""}
+    </Typography>
+    <Box sx={{ mt: 3, fontSize: 16.5, lineHeight: 1.75,
+      "& h3": { fontSize: 22, mt: 4, mb: 1, letterSpacing: "-0.01em" },
+      "& h4": { fontSize: 18, mt: 3, mb: 0.5 },
+      "& h5": { fontSize: 16, mt: 3, mb: 0.5 },
+      "& p": { mt: 0, mb: 2 },
+      "& ul": { mt: 0, mb: 2, pl: 3 },
+      "& li": { mb: 0.75 },
+      "& code": { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 14,
+        background: "rgba(255,255,255,.06)", px: "6px", py: "2px", borderRadius: "5px" },
+      "& a": { color: "primary.main" },
+    }}>
+      <Markdown source={doc?.body ?? ""} />
+    </Box>
+    <Button component={Link} to={`/${kind}`} sx={{ mt: 6 }}>← Ко всем материалам</Button>
+  </Box>;
 }
 
 function formatSize(bytes: number): string {
@@ -97,6 +204,23 @@ function formatSize(bytes: number): string {
   while (value >= 1024 && index < units.length - 1) { value /= 1024; index += 1; }
   const text = index === 0 ? String(Math.round(value)) : value.toFixed(1).replace(".", ",");
   return `${text} ${units[index]}`;
+}
+
+const PLATFORM_LABELS: Record<string, string> = {
+  android: "Android", linux: "Linux", windows: "Windows", darwin: "macOS",
+};
+
+function ReleaseRow({ release }: { release: PublicRelease }) {
+  return <Stack direction="row" alignItems="center" spacing={2} sx={{ py: 1.5 }}>
+    <Stack sx={{ minWidth: 0, flex: 1 }}>
+      <Typography sx={{ fontWeight: 650, fontSize: 15 }}>{release.filename}</Typography>
+      <Typography variant="caption" color="text.secondary">
+        версия {release.version} · {formatSize(release.size_bytes)}
+      </Typography>
+    </Stack>
+    <Button component="a" href={`/api/downloads/releases/${release.id}`} variant="outlined" size="small"
+      sx={{ flexShrink: 0 }}>Скачать</Button>
+  </Stack>;
 }
 
 function Downloads() {
@@ -112,22 +236,22 @@ function Downloads() {
     );
     return () => { active = false; };
   }, []);
-  const platforms = data === null ? [] : Object.entries(data);
-  return <Page title="Загрузки">
-    {data === null ? <Loading /> : failed ? (
-      <Alert severity="error">Не удалось загрузить релизы.</Alert>
-    ) : platforms.length === 0 ? (
-      <Alert severity="info">Публичных релизов пока нет</Alert>
-    ) : platforms.map(([platform, releases]) => <Box key={platform}>
-      <Typography component="h2" variant="h6">{platform}</Typography>
-      <Stack component="ul" spacing={1}>
-        {releases.map((release) => <Box component="li" key={release.id}>
-          <MuiLink href={`/api/downloads/releases/${release.id}`}>{release.filename}</MuiLink>
-          {" — версия "}{release.version}{", размер "}{formatSize(release.size_bytes)}
-        </Box>)}
-      </Stack>
-    </Box>)}
-  </Page>;
+  const platforms = data === null ? [] : Object.entries(data).filter(([, releases]) => releases.length > 0);
+  return <Box>
+    <PageHead title="Загрузки"
+      lead="Актуальная и предыдущая сборка каждой платформы. SHA-256 каждой сборки вычисляет сервер." />
+    {data === null ? <Loading /> : failed ? <Alert severity="error">Не удалось загрузить релизы.</Alert>
+      : platforms.length === 0 ? <EmptyState text="Публичных релизов пока нет" />
+      : <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", md: "1fr 1fr" } }}>
+        {platforms.map(([platform, releases]) => <Card key={platform} elevation={0}
+          sx={{ p: 3, border: 1, borderColor: "divider", background: "rgba(255,255,255,.012)" }}>
+          <Typography sx={{ fontWeight: 650, mb: 1 }}>{PLATFORM_LABELS[platform] ?? platform}</Typography>
+          <Stack divider={<Box sx={{ borderBottom: 1, borderColor: "divider" }} />}>
+            {releases.map((release) => <ReleaseRow key={release.id} release={release} />)}
+          </Stack>
+        </Card>)}
+      </Box>}
+  </Box>;
 }
 
 function Support() {
@@ -150,21 +274,40 @@ function Support() {
       setBusy(false);
     }
   }
-  return <Page title="Поддержка">
-    {sent ? (
-      <Alert severity="success" role="status">Сообщение отправлено</Alert>
-    ) : <Box component="form" onSubmit={(event) => void submit(event)} className="form"
-        sx={{ maxWidth: 520 }} aria-busy={busy}>
-      <TextField label="Электронная почта" type="email" value={email}
-        onChange={(event) => setEmail(event.target.value)} autoComplete="email" required fullWidth />
-      <TextField label="Сообщение" value={message} onChange={(event) => setMessage(event.target.value)}
-        multiline minRows={4} required fullWidth />
-      {error && <Alert severity="error" role="alert">Не удалось отправить сообщение. Попробуйте ещё раз.</Alert>}
-      <Button type="submit" variant="contained" disabled={busy}>
-        {busy ? <CircularProgress size={18} /> : "Отправить"}
-      </Button>
-    </Box>}
-  </Page>;
+  return <Box sx={{ maxWidth: 640 }}>
+    <PageHead title="Поддержка" lead="Ответим на адрес, который вы укажете. Историю обращений видно в личном кабинете." />
+    {sent ? <Alert severity="success" role="status">Сообщение отправлено</Alert>
+      : <Card elevation={0} sx={{ p: 3, border: 1, borderColor: "divider", background: "rgba(255,255,255,.012)" }}>
+        <Box component="form" onSubmit={(event) => void submit(event)} className="form" aria-busy={busy}>
+          <TextField label="Электронная почта" type="email" value={email}
+            onChange={(event) => setEmail(event.target.value)} autoComplete="email" required fullWidth />
+          <TextField label="Сообщение" value={message} onChange={(event) => setMessage(event.target.value)}
+            multiline minRows={5} required fullWidth />
+          {error && <Alert severity="error" role="alert">Не удалось отправить сообщение. Попробуйте ещё раз.</Alert>}
+          <Button type="submit" variant="contained" disabled={busy} sx={{ justifySelf: "start", px: 3 }}>
+            {busy ? <CircularProgress size={18} /> : "Отправить"}
+          </Button>
+        </Box>
+      </Card>}
+  </Box>;
+}
+
+function SiteHeader({ cabinetUrl }: { cabinetUrl: string }) {
+  return <Box component="header" sx={{ position: "sticky", top: 0, zIndex: 10, backdropFilter: "blur(12px)",
+    background: "rgba(8,9,10,.72)", borderBottom: 1, borderColor: "divider" }}>
+    <Stack direction="row" alignItems="center" justifyContent="space-between" gap={2} flexWrap="wrap"
+      sx={{ width: "min(1120px, calc(100% - 40px))", mx: "auto", py: 2 }}>
+      <MuiLink component={Link} to="/" underline="none" color="inherit" aria-label="На главную">
+        <Typography sx={{ fontWeight: 750, letterSpacing: "-0.01em" }}>vell-serv</Typography>
+      </MuiLink>
+      <Stack component="nav" aria-label="Разделы" direction="row" gap={0.5} flexWrap="wrap"
+        sx={{ "& .MuiButton-root": { color: "text.secondary", px: 1.5, minWidth: 0 },
+          "& .MuiButton-root:hover": { color: "text.primary" } }}>
+        {NAV.map((item) => <Button key={item.to} component={Link} to={item.to} size="small">{item.label}</Button>)}
+      </Stack>
+      <Button href={cabinetUrl} variant="outlined" size="small" sx={{ px: 2 }}>Личный кабинет</Button>
+    </Stack>
+  </Box>;
 }
 
 export function PublicSite({ host }: { host?: string }) {
@@ -174,28 +317,26 @@ export function PublicSite({ host }: { host?: string }) {
   const apex = (host ?? window.location.hostname).replace(/^www\./i, "");
   const cabinetUrl = `${window.location.protocol}//my.${apex}/`;
   return <Box className="page">
-    <Box component="header" sx={{ p: 2, borderBottom: 1, borderColor: "divider" }}>
-      <Stack direction="row" alignItems="center" justifyContent="space-between" flexWrap="wrap" gap={1}>
-        <Typography component="div" variant="h6">Сервис доступа</Typography>
-        <Stack component="nav" aria-label="Разделы" direction="row" flexWrap="wrap" gap={1}>
-          {NAV.map((item) => <Button key={item.to} component={Link} to={item.to}>{item.label}</Button>)}
-        </Stack>
-      </Stack>
-    </Box>
-    <Box component="main" className="content">
+    <SiteHeader cabinetUrl={cabinetUrl} />
+    <Box component="main"
+      sx={{ width: "min(1120px, calc(100% - 40px))", mx: "auto", py: { xs: 5, md: 8 }, flex: 1 }}>
       <Routes>
         <Route path="/" element={<Home />} />
-        <Route path="/news" element={<ContentList kind="news" title="Новости" />} />
+        <Route path="/news" element={<ContentList kind="news" title="Новости" lead="Изменения в сервисе и объявления." />} />
         <Route path="/news/:slug" element={<ContentPage kind="news" />} />
-        <Route path="/wiki" element={<ContentList kind="wiki" title="Инструкции" />} />
+        <Route path="/wiki" element={<ContentList kind="wiki" title="Инструкции" lead="Подключение устройств, шаг за шагом." />} />
         <Route path="/wiki/:slug" element={<ContentPage kind="wiki" />} />
         <Route path="/downloads" element={<Downloads />} />
         <Route path="/support" element={<Support />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Box>
-    <Box component="footer" sx={{ p: 2, borderTop: 1, borderColor: "divider" }}>
-      <MuiLink href={cabinetUrl}>Войти в кабинет</MuiLink>
+    <Box component="footer" sx={{ borderTop: 1, borderColor: "divider", py: 3 }}>
+      <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={2}
+        sx={{ width: "min(1120px, calc(100% - 40px))", mx: "auto" }}>
+        <Typography variant="caption" color="text.secondary">vell-serv · сервис доступа</Typography>
+        <MuiLink href={cabinetUrl} underline="hover" variant="body2">Войти в кабинет</MuiLink>
+      </Stack>
     </Box>
   </Box>;
 }

@@ -906,8 +906,9 @@ test("public downloads list a release with version, size and download link", asy
     throw new Error(`Unexpected request ${input}`);
   }));
   render(<App />);
-  expect(await screen.findByRole("link", { name: "vell-client.apk" }))
+  expect(await screen.findByRole("link", { name: "Скачать" }))
     .toHaveAttribute("href", "/api/downloads/releases/7");
+  expect(screen.getByText("vell-client.apk")).toBeInTheDocument();
   expect(screen.getByText(/версия 1.2/)).toBeInTheDocument();
   expect(screen.getByText(/1,5 КБ/)).toBeInTheDocument();
 });
@@ -949,4 +950,85 @@ test("public guest support failure shows a generic Russian error", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("Не удалось отправить сообщение");
   expect(screen.queryByText("synthetic-private-detail")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Отправить" })).toBeEnabled();
+});
+
+test("editorial tab lists news and publishes the latest revision", async () => {
+  window.history.replaceState({}, "", "/");
+  let documents = [{ slug: "start-2026", kind: "news", revision_count: 1,
+    published_revision: null as number | null, published_title: "Старт сервиса",
+    updated_at: "2026-12-10T10:00:00Z" }];
+  const calls: string[] = [];
+  const fetcher = vi.fn(async (input: string, init?: RequestInit) => {
+    calls.push(`${init?.method ?? "GET"} ${input}`);
+    if (input === "/api/master-admin/nodes") return new Response(JSON.stringify([]), { status: 200 });
+    if (input === "/api/master-admin/content/news") return new Response(JSON.stringify(documents), { status: 200 });
+    if (input === "/api/master-admin/content/news/start-2026/publish") {
+      expect(init?.body).toBe(JSON.stringify({ revision: 1 }));
+      documents = [{ ...documents[0], published_revision: 1 }];
+      return new Response(JSON.stringify({ slug: "start-2026", kind: "news", revision: 1,
+        title: "Старт сервиса", body: "", created_at: "2026-12-10T10:00:00Z", created_by: "admin" }), { status: 200 });
+    }
+    throw new Error(`Unexpected request ${input}`);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<App />);
+  await userEvent.click(await screen.findByRole("tab", { name: "Редакция" }));
+  expect(await screen.findByText("Старт сервиса")).toBeInTheDocument();
+  expect(screen.getByText("черновик")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Опубликовать" }));
+  expect(await screen.findByText(/опубликовано · в1/)).toBeInTheDocument();
+  expect(calls).toContain("POST /api/master-admin/content/news/start-2026/publish");
+});
+
+test("editorial creates a document and publishes it in one action", async () => {
+  window.history.replaceState({}, "", "/");
+  const posted: Array<{ url: string; body: unknown }> = [];
+  const fetcher = vi.fn(async (input: string, init?: RequestInit) => {
+    if (input === "/api/master-admin/nodes") return new Response(JSON.stringify([]), { status: 200 });
+    if (input === "/api/master-admin/content/news") return new Response(JSON.stringify([]), { status: 200 });
+    if (input === "/api/master-admin/content/documents" && init?.method === "POST") {
+      posted.push({ url: input, body: JSON.parse(String(init?.body)) });
+      return new Response(JSON.stringify({ slug: "start-2026", kind: "news", revision: 1,
+        published_revision: null }), { status: 201 });
+    }
+    if (input === "/api/master-admin/content/news/start-2026/publish") {
+      posted.push({ url: input, body: JSON.parse(String(init?.body)) });
+      return new Response(JSON.stringify({ slug: "start-2026", kind: "news", revision: 1,
+        title: "Старт сервиса", body: "Первый абзац", created_at: "2026-12-10T10:00:00Z",
+        created_by: "admin" }), { status: 200 });
+    }
+    throw new Error(`Unexpected request ${input}`);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<App />);
+  await userEvent.click(await screen.findByRole("tab", { name: "Редакция" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Новый материал" }));
+  await userEvent.type(screen.getByRole("textbox", { name: "Заголовок" }), "Старт сервиса");
+  await userEvent.type(screen.getByRole("textbox", { name: "Адрес (slug)" }), "start-2026");
+  await userEvent.type(screen.getByRole("textbox", { name: "Текст (Markdown)" }), "Первый абзац");
+  await userEvent.click(screen.getByRole("button", { name: "Сохранить и опубликовать" }));
+  await waitFor(() => expect(posted).toHaveLength(2));
+  expect(posted[0].body).toEqual({ kind: "news", slug: "start-2026", title: "Старт сервиса", body: "Первый абзац" });
+  expect(posted[1].body).toEqual({ revision: 1 });
+});
+
+test("public article renders markdown without executing raw html", async () => {
+  setHost("vell-serv.xyz");
+  window.history.replaceState({}, "", "/news/start-2026");
+  const body = "## Подзаголовок\n\nЖирный **текст** и `код`.\n\n- пункт\n\n<img src=\"x\" onerror=\"alert(1)\">";
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    if (input === "/api/content/news/start-2026") return new Response(JSON.stringify({
+      slug: "start-2026", kind: "news", revision: 1, title: "Старт сервиса", body,
+      published_at: "2026-12-10T10:00:00Z",
+    }), { status: 200 });
+    throw new Error(`Unexpected request ${input}`);
+  }));
+  render(<App />);
+  expect(await screen.findByRole("heading", { name: "Старт сервиса" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Подзаголовок" })).toBeInTheDocument();
+  expect(screen.getByText("текст").tagName).toBe("STRONG");
+  expect(screen.getByText("код").tagName).toBe("CODE");
+  expect(screen.getByRole("listitem")).toHaveTextContent("пункт");
+  expect(document.querySelector("img[src='x']")).toBeNull();
+  expect(screen.getByText(/<img src="x"/)).toBeInTheDocument();
 });

@@ -154,7 +154,63 @@ export const portalApi = {
   logout: () => masterRequest<void>("/api/portal/logout", { method: "POST" }),
 };
 
+export type AdminContentKind = "news" | "wiki";
+export type AdminContentDocument = {
+  slug: string; kind: string; revision_count: number;
+  published_revision: number | null; published_title: string | null; updated_at: string;
+};
+export type AdminContentRevision = {
+  slug: string; kind: string; revision: number; title: string; body: string;
+  created_at: string; created_by: string; published?: boolean;
+};
+export type AdminRelease = {
+  id: number; platform: string; version: string; filename: string; size_bytes: number;
+  sha256: string; github_url: string | null; provenance_url: string | null;
+  status: "draft" | "published"; test_confirmed: boolean; signature_confirmed: boolean;
+  created_at: string;
+};
+
 export const masterApi = {
+  contentDocuments: (kind: AdminContentKind) =>
+    masterRequest<AdminContentDocument[]>(`/api/master-admin/content/${kind}`),
+  createContent: (body: { kind: AdminContentKind; slug: string; title: string; body: string }) =>
+    masterRequest<{ slug: string; kind: string; revision: number; published_revision: number | null }>(
+      "/api/master-admin/content/documents", { method: "POST", body: JSON.stringify(body) }),
+  contentRevision: (kind: AdminContentKind, slug: string, revision: number) =>
+    masterRequest<AdminContentRevision>(
+      `/api/master-admin/content/${kind}/${slug}/revisions/${revision}`),
+  addContentRevision: (kind: AdminContentKind, slug: string, body: { title: string; body: string }) =>
+    masterRequest<AdminContentRevision>(`/api/master-admin/content/${kind}/${slug}/revisions`,
+      { method: "POST", body: JSON.stringify(body) }),
+  publishContent: (kind: AdminContentKind, slug: string, revision: number) =>
+    masterRequest<AdminContentRevision>(`/api/master-admin/content/${kind}/${slug}/publish`,
+      { method: "POST", body: JSON.stringify({ revision }) }),
+  unpublishContent: (kind: AdminContentKind, slug: string) =>
+    masterRequest<void>(`/api/master-admin/content/${kind}/${slug}/unpublish`, { method: "POST" }),
+  releases: () => masterRequest<AdminRelease[]>("/api/master-admin/releases"),
+  uploadRelease: async (body: { platform: string; version: string; filename: string;
+    github_url?: string | null; file: File }) => {
+    const query = new URLSearchParams({ platform: body.platform, version: body.version,
+      filename: body.filename });
+    if (body.github_url) query.set("github_url", body.github_url);
+    const response = await fetch(`/api/master-admin/releases?${query.toString()}`, {
+      method: "POST", credentials: "include",
+      headers: { "Content-Type": "application/octet-stream" }, body: body.file,
+    });
+    const payload: unknown = await response.json().catch(() => undefined);
+    if (!response.ok) {
+      const failed = payload as MasterErrorBody | undefined;
+      throw new MasterApiError(response.status,
+        failed?.error?.code ?? failed?.code ?? `http.${response.status}`,
+        failed?.error?.message ?? failed?.message ?? "Не удалось загрузить сборку");
+    }
+    return payload as AdminRelease;
+  },
+  confirmRelease: (id: number, body: { kind: "testing" | "signature"; provenance_url?: string }) =>
+    masterRequest<AdminRelease>(`/api/master-admin/releases/${id}/confirm`,
+      { method: "POST", body: JSON.stringify(body) }),
+  publishRelease: (id: number) =>
+    masterRequest<AdminRelease>(`/api/master-admin/releases/${id}/publish`, { method: "POST" }),
   rulesets: () => masterRequest<MasterRuleSets>("/api/master-admin/rulesets"),
   publishRuleSet: (body: { kind: "domain" | "ipcidr"; version: string; content: string;
     source?: string | null }) =>
