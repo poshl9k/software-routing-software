@@ -88,7 +88,8 @@ def test_apply_provider_replaces_the_reality_private_key():
 
     document = generate_singbox(version(inbound_obj), inbound_secret=reveal_key)
     rendered = next(item for item in document["inbounds"] if item["tag"] == "vless_in")
-    assert rendered["tls"]["reality"]["private_key"] == "q" * 43 + "="
+    # Padded in the contract, raw base64url in the engine document.
+    assert rendered["tls"]["reality"]["private_key"] == "q" * 43
     assert seen == ["vless_in"]
     # Preview stays a placeholder without the provider.
     preview = generate_singbox(version(inbound_obj))
@@ -113,7 +114,7 @@ def test_build_artifacts_decrypts_the_inbound_private_key(monkeypatch):
     artifacts = build_artifacts(version(inbound_obj), key)
     document = json.loads(artifacts["singbox"])
     rendered = next(item for item in document["inbounds"] if item["tag"] == "vless_in")
-    assert rendered["tls"]["reality"]["private_key"] == "k" * 43 + "="
+    assert rendered["tls"]["reality"]["private_key"] == "k" * 43
     assert rendered["users"][0]["uuid"] == "11111111-2222-3333-4444-555555555555"
     # Preview (no key) still never leaks key material.
     assert PLACEHOLDER_REALITY_KEY not in artifacts["singbox"]
@@ -378,3 +379,17 @@ def test_saving_an_inbound_encrypts_the_key_and_user_uuids(monkeypatch):
     assert inbound.private_key.ciphertext.startswith("gAAAA")
     assert inbound.users[0].uuid.ciphertext.startswith("gAAAA")
     assert "PRIVATE-KEY-MATERIAL" not in configuration.model_dump_json()
+
+
+def test_reality_private_key_is_rendered_unpadded():
+    """sing-box decodes the key with raw base64url; a '=' makes check fail."""
+    padded = "gAAAAAv" + "A" * 36 + "="
+    inbound_obj = inbound(users=(user()[0],))
+    document = generate_singbox(
+        version(inbound_obj),
+        inbound_user_secret=lambda u: "11111111-2222-3333-4444-555555555555",
+        inbound_secret=lambda i: padded)
+    rendered = next(item for item in document["inbounds"] if item["tag"] == "vless_in")
+    key = rendered["tls"]["reality"]["private_key"]
+    assert key == padded.rstrip("=")
+    assert "=" not in key

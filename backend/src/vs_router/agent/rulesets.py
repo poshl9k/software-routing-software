@@ -162,6 +162,12 @@ def _normalize_domain_value(token: str) -> tuple[str | None, str]:
     prefix = next((p for p in _DOMAIN_PREFIXES if token.startswith(p)), None)
     value = token[len(prefix):].strip() if prefix else token.strip()
     value = value.split("@", 1)[0].strip()
+    # mihomo rule-provider payloads express "this suffix" as `+.example.com`;
+    # sing-box has no `+.` syntax, a plain value is already a suffix rule. The
+    # explicit form also keeps a bare TLD a suffix (`+.ru` → `ru`) instead of
+    # expanding it to `ru.com` the way an unqualified v2fly label is expanded.
+    explicit_suffix = value.startswith("+.")
+    value = value[2:] if explicit_suffix else value
     if value.startswith("*."):
         value = value[2:]
     if not value:
@@ -169,6 +175,8 @@ def _normalize_domain_value(token: str) -> tuple[str | None, str]:
     if prefix in ("keyword:", "regexp:"):
         return prefix, value
     if not _DOMAIN_RE.match(value):
+        if explicit_suffix and re.fullmatch(r"[a-zA-Z0-9_-]{1,63}", value):
+            return prefix, value
         if re.fullmatch(r"[a-zA-Z0-9_-]{1,63}", value):
             value = f"{value}.com"
         else:

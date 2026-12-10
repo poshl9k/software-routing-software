@@ -457,7 +457,8 @@ export function PortalHome() {
             <Typography fontWeight={600} color="text.primary">Устройств пока нет</Typography>
             <Typography sx={{ mt: 1 }}>Добавьте первое устройство, чтобы подключиться к VPN.</Typography>
           </Box> : <Stack spacing={1.2} sx={{ mt: 2 }}>{devices.map(device => {
-            const exportReady = active && !!device.name && !device.pending_op;
+            const nodeDown = device.status === "unavailable";
+            const exportReady = active && !!device.name && !device.pending_op && !nodeDown;
             return <Box className="device" key={device.id}>
               <Box className="device-main">
                 <Box className="device-avatar" aria-hidden="true">
@@ -469,8 +470,9 @@ export function PortalHome() {
                   </Typography>
                   <Stack direction="row" spacing={1} sx={{ mt: 0.7 }}>
                     <Chip size="small" label={device.pending_op ? "Применяется…"
+                      : nodeDown ? "Нода не отвечает"
                       : device.status === "active" ? "Включено" : "Отключено"}
-                      color={device.pending_op ? "info" : device.status === "active" ? "success" : "default"}
+                      color={device.pending_op ? "info" : nodeDown ? "warning" : device.status === "active" ? "success" : "default"}
                       variant="outlined" />
                     <Chip size="small" label={device.applied ? "Применено"
                       : device.pending_op ? "Ожидает применения" : "Не применено"} variant="outlined" />

@@ -216,6 +216,21 @@ async def test_unconfigured_app_keeps_legacy_behavior(monkeypatch):
     engine.dispose()
 
 
+def test_portal_prefixed_paths_and_assets_are_portal_scoped():
+    """The cabinet lives under /portal; its bundle assets are not data."""
+    cabinet = frozenset({'portal', 'admin'})
+    assert path_roles('/portal') == cabinet
+    assert path_roles('/portal/') == cabinet
+    assert path_roles('/portal/devices/abc') == cabinet
+    assert path_roles('/assets/index-abc.js') == cabinet
+    # /login is the subscriber sign-in screen the bot links to.
+    assert path_roles('/login') == cabinet
+    # The admin shell, its deep links and anything unknown stay admin-only.
+    for path in ('/', '/nodes', '/settings', '/portalish', '/assetsx/app.js'):
+        assert path_roles(path) == {'admin'}, path
+    assert path_roles('/try-portal') == {'admin'}
+
+
 def test_registered_route_map_is_explicitly_classified(monkeypatch):
     """Every route actually registered on the master app has an intended role."""
     app, engine = configured_app(monkeypatch, enabled=False)
@@ -329,19 +344,32 @@ async def test_admin_spa_shell_deeplinks_and_assets_require_admin_role(static_ap
             marker = 'admin-shell-asset' if path.endswith('.js') else 'admin shell'
             assert marker in served.text, (host, path, served.text)
 
-    for host in ('vell-serv.xyz', 'my.vell-serv.xyz'):
-        for path in SPA_PATHS:
-            denied = await request(client, host, 'GET', path)
-            assert denied.status_code == 404, (host, path, denied.text)
-            assert code(denied) == 'host.route_not_allowed', (host, path, denied.text)
-            assert denied.headers['cache-control'] == 'no-store'
-            assert 'admin shell' not in denied.text
-            assert 'admin-shell-asset' not in denied.text
+    # The public site host serves none of the SPA: it is a separate static site.
+    for path in SPA_PATHS:
+        denied = await request(client, 'vell-serv.xyz', 'GET', path)
+        assert denied.status_code == 404, (path, denied.text)
+        assert code(denied) == 'host.route_not_allowed', (path, denied.text)
+        assert denied.headers['cache-control'] == 'no-store'
+        assert 'admin shell' not in denied.text
+        assert 'admin-shell-asset' not in denied.text
+
+    # The cabinet host serves only the /portal routes and the bundle assets the
+    # cabinet needs; the admin shell and admin deep links stay closed there.
+    for path in ('/', '/nodes'):
+        denied = await request(client, 'my.vell-serv.xyz', 'GET', path)
+        assert denied.status_code == 404, (path, denied.text)
+        assert code(denied) == 'host.route_not_allowed', (path, denied.text)
+        assert 'admin shell' not in denied.text
+    for path in ('/portal/', '/portal/devices', '/assets/app.js'):
+        served = await request(client, 'my.vell-serv.xyz', 'GET', path)
+        assert served.status_code == 200, (path, served.text)
+        marker = 'admin-shell-asset' if path.endswith('.js') else 'admin shell'
+        assert marker in served.text, (path, served.text)
 
     for path in SPA_PATHS:
         unknown = await request(client, 'evil.example', 'GET', path)
         assert unknown.status_code == 404, (path, unknown.text)
-        assert code(unknown) == 'host.unknown'
+        assert code(unknown) == 'host.unknown', (path, unknown.text)
 
 
 async def test_spoofed_host_and_path_cannot_reach_admin_spa(static_app):
@@ -384,8 +412,12 @@ async def test_unknown_api_never_falls_through_to_admin_spa(static_app):
 
 def test_path_roles_classifies_concrete_request_paths():
     """The gate passes request.url.path, not the registered route template."""
-    for path in SPA_PATHS + ('/assets', '/{spa_path:path}'):
+    for path in ('/', '/nodes', '/{spa_path:path}'):
         assert path_roles(path) == {'admin'}, path
+    # The cabinet's own shell path and bundle assets are portal-scoped.
+    assert path_roles('/portal/') == {'portal', 'admin'}
+    assert path_roles('/assets/app.js') == {'portal', 'admin'}
+    assert path_roles('/assets') == {'portal', 'admin'}
     assert path_roles('/health') == ALL_ROLES
     assert path_roles('/api/rulesets/main/1.yaml') == ALL_ROLES
     assert path_roles('/api/client/join') == {'public', 'portal'}
@@ -400,6 +432,20 @@ def test_path_roles_classifies_concrete_request_paths():
     assert path_roles('/api/master-admin/support/tickets/1') == {'admin'}
     assert path_roles('/api/portal/login') == {'public', 'portal'}
     assert path_roles('/api/portal/devices/1/export') == {'public', 'portal'}
+    assert path_roles('/account') == {'admin'}
+    assert path_roles('/login') == {'portal', 'admin'}
     assert path_roles('/api/portal/devices') == {'portal'}
     for path in ('/api', '/api/admin', '/api/master-admin', '/api/future/thing'):
         assert path_roles(path) is None, path
+
+
+async def test_portal_host_serves_bot_sign_in_screen(static_app):
+    """The bot's cabinet link lands on /login; the portal host must serve it."""
+    client = static_app
+    served = await request(client, 'my.vell-serv.xyz', 'GET', '/login')
+    assert served.status_code == 200, served.text
+    assert 'admin shell' in served.text, served.text
+    # The public site keeps none of the SPA, including the sign-in screen.
+    denied = await request(client, 'vell-serv.xyz', 'GET', '/login')
+    assert denied.status_code == 404, denied.text
+    assert code(denied) == 'host.route_not_allowed'

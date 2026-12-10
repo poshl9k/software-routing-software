@@ -26,14 +26,21 @@ from typing import Any
 DEFAULT_BASE = "https://developers.hostinger.com"
 DEFAULT_DOMAIN = "vell-serv.xyz"
 MASTER_IP = "48.103.254.105"
+ENTRY_IP = "153.52.77.182"
+EXIT_IP = "212.193.0.141"
 PLAN_TTL = 300
 RECORD_TYPES = {"A", "AAAA", "CNAME", "ALIAS", "MX", "TXT", "NS", "SOA", "SRV", "CAA"}
 NAME_RE = re.compile(r"^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?|[*])(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$")
 DOMAIN_RE = re.compile(r"^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$")
+# Каскад: `my`/`admin` — мастер (единственная БД), `entry` — московский вход
+# (публичный адрес абонентов, не интернет-выход), `exit` — зарубежная выходная
+# нода. Существующие имена хостов (rg2/rg3) остаются на своих провайдерских зонах.
 PLAN_RECORDS = (
     ("@", "A", MASTER_IP),
     ("my", "A", MASTER_IP),
     ("admin", "A", MASTER_IP),
+    ("entry", "A", ENTRY_IP),
+    ("exit", "A", EXIT_IP),
 )
 
 
@@ -255,7 +262,7 @@ def _cmd_snapshot(args: argparse.Namespace) -> None:
 def _cmd_plan(args: argparse.Namespace) -> None:
     domain = _validate_domain(args.domain)
     print(f"Domain: {domain}")
-    print(f"Target IP: {MASTER_IP}")
+    print("Targets: master/entry/exit are fixed by PLAN_RECORDS.")
     print("Records (only these names/types are touched):")
     for name, kind, content in PLAN_RECORDS:
         print(f"  {name}\t{kind}\t{content}\tTTL={args.ttl}")

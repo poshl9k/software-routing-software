@@ -255,10 +255,10 @@ def _wrap_subject_and_destination(subject_match, destination, action):
         return {**subject_match, **action}
     if not subject_match:
         return {**destination, **action}
-    if destination.get("type") == "logical":
-        # sing-box 1.14.2 rejects a flat rule that mixes ``source_ip_cidr`` with
-        # a ``logical`` matcher (unknown field), so the subject and the
-        # destination disjunction are themselves nested in an AND node.
+    if subject_match.get("type") == "logical" or destination.get("type") == "logical":
+        # A flat rule cannot carry a ``logical`` matcher beside plain fields, so
+        # a compound subject (device: address OR VLESS user) and the destination
+        # disjunction are nested in an AND node.
         return {"type": "logical", "mode": "and",
                 "rules": [subject_match, destination], **action}
     return {**subject_match, **destination, **action}
@@ -278,6 +278,9 @@ def _render_product_routing(configuration: Configuration) -> tuple[list[dict], l
     rules = []
     bound_outbounds = {}
     groups = {group.name: group.sources for group in configuration.rule_groups}
+    # Device names that also exist as public VLESS inbound users (ADR-0034).
+    inbound_users = {user.name for inbound in configuration.inbounds
+                     for user in inbound.users}
     for rule in configuration.routing_rules:
         # A reusable group is expanded into the rule's own rule_set list before
         # rendering: the engine sees one flat matcher, and the group never
@@ -295,7 +298,26 @@ def _render_product_routing(configuration: Configuration) -> tuple[list[dict], l
             peer = devices[(rule.subject.subscriber, rule.subject.peer)]
             if not peer.allowed_ips:
                 raise ValueError("routing.device_address_required")
-            subject_match["source_ip_cidr"] = list(peer.allowed_ips)
+            # A subscriber device reaches the host two ways: as an AWG peer (its
+            # tunnel address) and as a VLESS inbound user with the same
+            # ``<subscriber>-<device>`` name (ADR-0034). The address alone would
+            # leave VLESS sessions unmatched and therefore rejected, so where a
+            # public inbound carries this device the subject is the OR of both
+            # faces. Hosts without inbounds keep the flat address rule byte for
+            # byte.
+            # InboundUser.name is a strict Name: ``<subscriber>_<device>``.
+            user = f"{rule.subject.subscriber}_{rule.subject.peer}"
+            if user in inbound_users:
+                subject_match = {"type": "logical", "mode": "or", "rules": [
+                    {"source_ip_cidr": list(peer.allowed_ips)},
+                    {"user": [user]},
+                ]}
+            else:
+                subject_match = {"source_ip_cidr": list(peer.allowed_ips)}
+        elif rule.subject.kind == "inbound":
+            # Inbound-scoped policy: the engine sees these sessions directly
+            # (VLESS/Reality), so the ticket is the inbound tag, never an address.
+            subject_match = {"inbound": [rule.subject.inbound]}
         elif rule.subject.kind == "interface":
             sources = routing_subject_interface_cidrs(configuration, rule.subject.interface)
             if not sources:
@@ -331,6 +353,12 @@ def _render_product_routing(configuration: Configuration) -> tuple[list[dict], l
     # containment/kill-switch machinery; bind_interface is not a replacement
     # for those protections if a tunnel/engine goes down.
     rules.append({"rule_set": [SUBSCRIBER_PEERS_RULE_SET_TAG], "action": "reject"})
+    # Same fail-closed rule for the public VLESS face: an inbound user is a
+    # subscriber device too, and a session whose device has no policy must not
+    # fall through to the legacy/default exit just because its source address
+    # is not a tunnel peer.
+    if inbound_users:
+        rules.append({"user": sorted(inbound_users), "action": "reject"})
     return rules, list(bound_outbounds.values())
 
 
@@ -354,6 +382,13 @@ def _render_inbound(inbound, reveal_user=None, reveal_key=None) -> dict:
         users.append({"name": user.name, "uuid": uuid, "flow": inbound.flow})
     host, _, port = inbound.handshake_dest.rpartition(":")
     private_key = reveal_key(inbound) if reveal_key is not None else PLACEHOLDER_REALITY_KEY
+    if reveal_key is not None:
+        # sing-box decodes a Reality key with the raw (unpadded) base64url
+        # alphabet; a trailing '=' from the contract's padded form makes
+        # ``sing-box check`` fail with "illegal base64 data at input byte 43".
+        # The placeholder keeps its padding on purpose: a preview must never be
+        # valid key material.
+        private_key = private_key.rstrip("=")
     rendered = {
         "type": "vless",
         "tag": inbound.tag,

@@ -123,11 +123,27 @@ def list_devices(db, account, node_client_factory):
     for node_id, subscriber in sorted(mappings):
         node = db.get(Node, node_id)
         if node is None:
-            raise APIError(503, 'portal.internal_unavailable')
-        states[(node_id, subscriber)] = subscriber_state(node_client_factory, node, subscriber)
+            states[(node_id, subscriber)] = None
+            continue
+        try:
+            states[(node_id, subscriber)] = subscriber_state(node_client_factory, node, subscriber)
+        except APIError:
+            # A node that is down or unreachable must not hide the whole cabinet
+            # list: its devices are reported as unavailable, never as healthy.
+            states[(node_id, subscriber)] = None
     items = []
     for device in local:
         state = states[(device.node_id, device.node_subscriber)]
+        if state is None:
+            item = public_device(device)
+            item.update({'status': 'unavailable', 'last_handshake': None,
+                         'applied': False})
+            pending = pending_operation(db, device.id)
+            if pending is not None:
+                item['status'] = 'pending'
+                item['pending_op'] = pending.op
+            items.append(item)
+            continue
         remote = {item.get('name'): item for item in state['devices']
                   if isinstance(item.get('name'), str)}
         external = remote.get(device.name, {}) if device.name else {}
@@ -140,7 +156,7 @@ def list_devices(db, account, node_client_factory):
             item['pending_op'] = pending.op
         items.append(item)
     echoes = [{'subscription': state.get('subscription'), 'tunnel': state.get('tunnel')}
-              for _, state in sorted(states.items())]
+              for _, state in sorted(states.items()) if state is not None]
     result = {'devices': items, 'node_states': echoes}
     if len(echoes) == 1:
         result.update(echoes[0])

@@ -212,15 +212,23 @@ async def test_criterion_3_list_merges_node_state(master_portal):
     assert ('state', 'https://n1', f"s{ids['account']}") in calls
 
 
-async def test_criterion_4_bridge_failure_makes_full_list_503(master_portal):
+async def test_criterion_4_bridge_failure_marks_devices_unavailable(master_portal):
+    """An unreachable node hides its own devices, not the whole cabinet.
+
+    The list stays 200 and every device of that node is reported as
+    ``unavailable`` with no handshake and no export, so the subscriber sees an
+    honest state instead of a dead screen; nothing is inferred as healthy.
+    """
     client, _, _, _, _, states, _, _, ids = master_portal
     add_device(master_portal)
     states[('https://n1', f"s{ids['account']}")] = BridgeError(503, 'node.unreachable')
     await login(master_portal)
     response = await client.get('/api/portal/devices')
-    assert response.status_code == 503
-    assert response.json()['error']['code'] == 'portal.internal_unavailable'
-    assert 'devices' not in response.json()
+    assert response.status_code == 200, response.text
+    devices = response.json()['devices']
+    assert [item['status'] for item in devices] == ['unavailable']
+    assert devices[0]['applied'] is False
+    assert devices[0]['last_handshake'] is None
 
 
 async def test_criterion_5_create_picks_freest_ok_node_and_refuses_none(master_portal):

@@ -89,6 +89,8 @@ function masterBridgeError(error: unknown) {
     "master_bridge.already_configured": "Токен уже подтверждён. Для его замены используйте ротацию на мастере.",
     "master_bridge.not_configured": "Токен ещё не установлен. Сначала выполните подключение к мастер-порталу.",
     "master_bridge.publication_unavailable": "Токен сохранён, но маршрут не настроен. Проверьте состояние службы и повторите попытку с тем же токеном.",
+    "master_bridge.publication_invalid": "Маршрут не опубликован: имя хоста должно быть доменом этой панели (тем, что в сертификате), а не адресом мастера.",
+    "master_bridge.caddy_drift": "Живая конфигурация Caddy отличается от применённой. Примените конфигурацию заново, затем повторите с тем же токеном.",
     "agent.unavailable": "Токен сохранён, но служба управления нодой недоступна. Проверьте её состояние и повторите попытку с тем же токеном.",
     "request.cross_origin": "Запрос отклонён. Откройте панель ноды по её HTTPS-адресу и повторите действие.",
   };
@@ -349,9 +351,9 @@ export default function Maintenance() {
             valid={!tokenIssue && (!bridgeToken || bridgeTokenValid)}
             inputProps={{ name: "master-bridge-token", spellCheck: false, translate: "no", pattern: "[A-Za-z0-9_-]{43}" }}
             hint={tokenIssue?.message ?? (bridgeToken && !bridgeTokenValid ? "Токен должен содержать 43 символа без пробелов" : "Вставьте одноразовый токен из админки мастера")} required />
-          <Field label="Домен мастера" value={masterHostname} onChange={value => { setMasterHostname(value); setupMasterBridge.reset(); }} autoComplete="off"
+          <Field label="Домен этой панели" value={masterHostname} onChange={value => { setMasterHostname(value); setupMasterBridge.reset(); }} autoComplete="off"
             inputProps={{ name: "master-bridge-hostname", spellCheck: false, pattern: "[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?" }}
-            valid={!masterHostname || masterHostnameValid} hint="Имя хоста мастера без https:// и пути" required />
+            valid={!masterHostname || masterHostnameValid} hint="Домен этой панели (как в её сертификате), в нём публикуется маршрут моста. Без https:// и пути" required />
           <Field label="Исходящий IP мастера" value={masterSourceIp} onChange={value => { setMasterSourceIp(value); setupMasterBridge.reset(); }} autoComplete="off"
             inputProps={{ name: "master-bridge-source-ip", spellCheck: false }} valid={!sourceIpIssue}
             hint={sourceIpIssue?.message ?? "Публичный IPv4 или IPv6, с которого мастер обращается к этой ноде"} required />
@@ -368,9 +370,9 @@ export default function Maintenance() {
           renewMasterBridge.mutate({ hostname: masterHostname, source_ip: masterSourceIp });
         }}>
         <FormGrid>
-          <Field label="Домен мастера" value={masterHostname} onChange={value => { setMasterHostname(value); renewMasterBridge.reset(); }} autoComplete="off"
+          <Field label="Домен этой панели" value={masterHostname} onChange={value => { setMasterHostname(value); renewMasterBridge.reset(); }} autoComplete="off"
             inputProps={{ name: "master-bridge-hostname", spellCheck: false, pattern: "[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?" }}
-            valid={!masterHostname || masterHostnameValid} hint="Имя хоста мастера без https:// и пути" required />
+            valid={!masterHostname || masterHostnameValid} hint="Домен этой панели (как в её сертификате), в нём публикуется маршрут моста. Без https:// и пути" required />
           <Field label="Исходящий IP мастера" value={masterSourceIp} onChange={value => { setMasterSourceIp(value); renewMasterBridge.reset(); }} autoComplete="off"
             inputProps={{ name: "master-bridge-source-ip", spellCheck: false }} valid={!sourceIpIssue}
             hint={sourceIpIssue?.message ?? "Публичный IPv4 или IPv6, с которого мастер обращается к этой ноде"} required />

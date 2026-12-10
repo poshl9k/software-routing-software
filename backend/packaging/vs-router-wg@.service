@@ -15,8 +15,10 @@ ExecStart=/usr/bin/python3 -m vs_router.agent.tunnel_daemon %i
 ExecStartPost=/usr/bin/python3 -m vs_router.agent.tunnel_start %i
 Restart=on-failure
 TimeoutStartSec=90
-CapabilityBoundingSet=CAP_NET_ADMIN
-AmbientCapabilities=CAP_NET_ADMIN
+# CAP_NET_BIND_SERVICE: same reason as the AWG unit — a server tunnel may
+# listen on udp/443 and must be able to bind a privileged port.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
 UMask=0077
 

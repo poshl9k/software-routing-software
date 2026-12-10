@@ -943,25 +943,32 @@ class Exit(Model):
 
 
 class RoutingSubject(Model):
-    """Traffic from the server, a subscriber device, or an interface's sources.
+    """Traffic from the server, a subscriber device, an interface's sources, or
+    a public subscriber inbound (VLESS sessions arrive at the engine directly,
+    so they have neither a tunnel address nor an interface of their own).
 
     Server has no reference fields; device requires subscriber and peer only;
-    interface requires exactly one interface field and no device fields.
+    interface requires exactly one interface field and no device fields;
+    inbound requires exactly one inbound tag.
     """
-    kind: Literal['server', 'device', 'interface'] = 'server'
+    kind: Literal['server', 'device', 'interface', 'inbound'] = 'server'
     subscriber: Name | None = None
     peer: Name | None = None
     interface: InterfaceName | None = None
+    inbound: EngineTag | None = None
 
-    @model_validator(mode="after")
+    @model_validator(mode='after')
     def check_fields(self):
         if ((self.kind != 'device' and (self.subscriber is not None or self.peer is not None))
-                or (self.kind != 'interface' and self.interface is not None)):
+                or (self.kind != 'interface' and self.interface is not None)
+                or (self.kind != 'inbound' and self.inbound is not None)):
             raise ValueError('routing.subject_fields_unexpected')
         if self.kind == 'device' and (self.subscriber is None or self.peer is None):
             raise ValueError('routing.device_required')
         if self.kind == 'interface' and self.interface is None:
             raise ValueError('routing.exit_field_required')
+        if self.kind == 'inbound' and self.inbound is None:
+            raise ValueError('routing.inbound_required')
         return self
 
 

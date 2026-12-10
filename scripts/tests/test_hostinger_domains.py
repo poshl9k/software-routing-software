@@ -23,6 +23,8 @@ ZONE = [
     {"name": "@", "type": "A", "ttl": 300, "records": [{"content": "48.103.254.105"}]},
     {"name": "my", "type": "A", "ttl": 300, "records": [{"content": "48.103.254.105"}]},
     {"name": "admin", "type": "A", "ttl": 300, "records": [{"content": "48.103.254.105"}]},
+    {"name": "entry", "type": "A", "ttl": 300, "records": [{"content": "153.52.77.182"}]},
+    {"name": "exit", "type": "A", "ttl": 300, "records": [{"content": "212.193.0.141"}]},
     {"name": "@", "type": "MX", "ttl": 3600, "records": [{"content": "mx.example."}]},
 ]
 
@@ -120,7 +122,7 @@ class CliTest(unittest.TestCase):
     def test_diff_OK(self):
         code, out, err = self.run_cli("diff", "vell-serv.xyz")
         self.assertEqual(code, 0, err)
-        self.assertEqual(out.count("OK\t"), 3)
+        self.assertEqual(out.count("OK\t"), 5)
         self.assertNotIn("CHANGE", out)
 
     def test_apply_plan_requires_confirmation(self):

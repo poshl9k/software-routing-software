@@ -79,6 +79,7 @@ def test_redaction_keeps_rule_sets_and_still_redacts_secrets():
     assert view["rule_sets"][0] == {
         "name": "geo", "format": "geosite", "url": DECLARED["url"],
         "label": None, "max_records": 200_000, "max_bytes": 5_000_000,
+        "tunnel_fallback": False,
     }
     # The outbound secret is still masked.
     assert view["proxies"]["outbounds"][0]["secret"] == {"redacted": True}
@@ -111,7 +112,8 @@ def test_sources_view_declared_without_history_is_never_and_stale():
     assert rows == [{
         "name": "geo", "format": "geosite", "url": DECLARED["url"], "kind": "rule_set",
         "status": "never", "stale": True, "last_attempt": None, "last_success": None,
-        "sha256": None, "declared": True,
+        "sha256": None, "max_bytes": 5_000_000, "max_records": 200_000,
+        "tunnel_fallback": False, "declared": True,
     }]
 
 

@@ -181,3 +181,10 @@ def test_materialize_rejects_wrong_content_and_srs():
     with pytest.raises(RuleSetError) as err:
         materialize_ruleset(b"SRS\x01binary", profile("srs"))
     assert err.value.code == "ruleset.materialize_unavailable"
+
+
+def test_materialize_accepts_mihomo_suffix_prefixes():
+    """`+.ru` is how the master's mihomo payloads spell "this suffix"."""
+    doc = json.loads(materialize_ruleset(
+        "+.ru\n+.su\nopera.com\n", profile("text-domain")))
+    assert {"domain_suffix": ["ru", "su", "opera.com"]} in doc["rules"]

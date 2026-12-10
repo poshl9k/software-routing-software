@@ -1,0 +1,20 @@
+
+vell-serv.xyz {
+	root * /var/www/vell-serv
+	encode gzip zstd
+	file_server
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		Strict-Transport-Security "max-age=31536000"
+		Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'none'; frame-ancestors 'none'"
+	}
+}
+
+my.vell-serv.xyz {
+	redir https://my.poshl9k.ru/portal{uri}
+}
+
+admin.vell-serv.xyz {
+	redir https://my.poshl9k.ru{uri}
+}

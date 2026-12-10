@@ -75,7 +75,7 @@ export type PortalMe = {
     tariff: { name: string; device_limit: number; term_days: number } | null } | null;
 };
 export type PortalDevice = {
-  id: number; name: string | null; label: string; status: "active" | "inactive" | "pending" | "removed";
+  id: number; name: string | null; label: string; status: "active" | "inactive" | "pending" | "removed" | "unavailable";
   allowed_ips: string[]; applied: boolean; last_handshake: number | null;
   pending_op?: string;
 };

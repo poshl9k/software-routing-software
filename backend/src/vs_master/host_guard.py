@@ -126,8 +126,22 @@ def path_roles(path):
                 return PUBLIC_PORTAL  # token/session-scoped profile delivery
             return frozenset({'portal'})
         return None  # unknown future API routes stay closed when the gate is configured
-    # With VS_MASTER_STATIC_DIR configured, every non-API path is the admin
-    # SPA: shell, deep links and hashed assets. Without it these paths only
+    # The cabinet SPA is the same bundle as the admin shell, but on the portal
+    # host only its /portal routes are reachable: the shell and admin deep links
+    # stay admin-only, while hashed JS/CSS assets carry no data and must load
+    # for the cabinet to work at all.
+    if path == '/assets' or path.startswith('/assets/'):
+        return frozenset({'portal', 'admin'})
+    if path == '/portal' or path.startswith('/portal/'):
+        return frozenset({'portal', 'admin'})
+    # The bot and the admin-issued cabinet link land on /login#link=... (older
+    # links) or /portal/login#link=... (current). Both are subscriber sign-in
+    # screens, so the portal host must serve them; the admin form that shares
+    # /login needs credentials and its API paths stay admin-only.
+    if path == '/login':
+        return frozenset({'portal', 'admin'})
+    # With VS_MASTER_STATIC_DIR configured, every other non-API path is the
+    # admin SPA: shell, deep links and hashed assets. Without it these paths only
     # 404, so granting them to the admin role exposes nothing to other roles.
     return ADMIN_ONLY
 

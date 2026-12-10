@@ -82,11 +82,13 @@ def expand_aliases(aliases):
 
 
 def routing_group_key(rule):
-    """The group a rule belongs to: one segment, one device, or the server."""
+    """The group a rule belongs to: one segment, one device, one inbound, or the server."""
     if rule.subject.kind == "interface":
         return ("interface", rule.subject.interface or "")
     if rule.subject.kind == "device":
         return ("device", rule.subject.subscriber or "", rule.subject.peer or "")
+    if rule.subject.kind == "inbound":
+        return ("inbound", rule.subject.inbound or "")
     return ("server",)
 
 
@@ -113,7 +115,11 @@ def ordered_routing_rules(configuration):
         if key[0] == "interface":
             position = names.index(key[1]) if key[1] in names else len(names)
             return (0, position, key[1])
-        return (1 if key[0] == "device" else 2, 0, "")
+        if key[0] in ("device", "inbound"):
+            # Device and inbound groups both carry a real matcher; the plain
+            # "server" group does not, so it always stays last.
+            return (1 if key[0] == "device" else 2, 0, "")
+        return (3, 0, "")
 
     return tuple(rule for key in sorted(order, key=rank) for rule in buckets[key])
 
@@ -697,6 +703,12 @@ def validate_routing(c):
     for rule in c.routing_rules:
         if rule.subject.kind == 'interface':
             routing_subject_interface_cidrs(c, rule.subject.interface)
+        if rule.subject.kind == 'inbound':
+            # A public subscriber inbound is declared in the same contract: a
+            # rule that names an unknown tag would render an ``inbound`` matcher
+            # no engine path can ever match.
+            if rule.subject.inbound not in {inbound.tag for inbound in c.inbounds}:
+                fail('routing.inbound_reference')
         if rule.subject.kind == 'device':
             if rule.subject.subscriber not in subscribers:
                 fail('routing.subscriber_reference')

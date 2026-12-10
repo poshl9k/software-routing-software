@@ -9,7 +9,7 @@ redirects, every resolved address must be public, bounded size and timeout.
 import ipaddress
 import json
 import socket
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
@@ -25,7 +25,15 @@ USER_AGENT = 'vs-master-ruleset-import/1'
 #: for addresses and the v2fly category list for domains (the same upstream
 #: family the panel's own catalog already references).
 RIPE_URL = 'https://ftp.ripe.net/pub/stats/ripencc/delegated-ripencc-latest'
-V2FLY_RU_URL = 'https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/tld-ru'
+#: ``category-ru`` aggregates the per-topic Russian lists (``category-*-ru``)
+#: through ``include:`` lines. ``tld-ru`` alone is 12 TLD labels, which matches
+#: only the ``.ru``/``.su`` suffixes and none of the ``.com`` services Russians
+#: actually use, so it is the wrong default for a routing list.
+V2FLY_RU_URL = 'https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/category-ru'
+#: ``include:`` expansion limits: a category file pulls ~50 topic files, which
+#: may themselves include a few more. Bounds fail closed instead of crawling.
+MAX_INCLUDE_FILES = 96
+MAX_INCLUDE_DEPTH = 3
 
 
 def _public_address(host):
@@ -155,12 +163,52 @@ def _parse_ripe(text):
     return '\n'.join(entries) + ('\n' if entries else '')
 
 
-def parse_entries(kind, text):
+def _expand_includes(text, base_url, depth=0, seen=None):
+    """Inline v2fly ``include:`` files, resolving them relative to ``base_url``.
+
+    ``category-ru`` is an aggregate: almost all of its content is ``include:``
+    lines pointing at sibling files in the same upstream directory. Refusing
+    them (the previous behaviour) published a nearly empty list, and handing
+    them to a node would make the node fetch paths that only exist upstream.
+    So the master resolves them here, once, with the same URL guards as the
+    primary fetch.
+
+    A cycle is broken by ``seen``; the file/depth caps fail closed rather than
+    turning one import into a crawl.
+    """
+    seen = set() if seen is None else seen
+    parts = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line.startswith('include:'):
+            parts.append(raw)
+            continue
+        name = line.split(':', 1)[1].split('@', 1)[0].strip()
+        if not name or '/' in name or name.startswith('.') or len(name) > 128:
+            raise APIError(422, 'master.ruleset_format_unsupported')
+        target = urljoin(base_url, name)
+        if target in seen:
+            continue
+        if depth + 1 > MAX_INCLUDE_DEPTH or len(seen) >= MAX_INCLUDE_FILES:
+            raise APIError(422, 'master.ruleset_content')
+        seen.add(target)
+        validate_source_url(target)
+        parts.append(_expand_includes(fetch_source(target), target,
+                                      depth=depth + 1, seen=seen))
+    return '\n'.join(parts)
+
+
+def parse_entries(kind, text, url=None):
     """Accept plain lines, geosite/geoip grammars, sing-box JSON and RIPE stats.
 
     ``srs`` (binary sing-box rule-set) is rejected explicitly: neither the
     master nor the node decodes it, guessing would publish an empty or wrong
     list.
+
+    ``url`` is the source the text came from. When given, ``include:`` lines in
+    a domain/address list are expanded (see :func:`_expand_includes`); without
+    it the previous strict refusal stands, because an include that cannot be
+    resolved must not be dropped silently.
     """
     if kind not in rulesets.KINDS:
         raise APIError(422, 'master.ruleset_kind')
@@ -169,11 +217,23 @@ def parse_entries(kind, text):
     head = [line.strip() for line in text.splitlines()[:5] if line.strip()]
     if any(line.startswith('ripencc|') for line in head) and kind == 'ipcidr':
         return _parse_ripe(text)
+    if url is not None and any(ln.strip().startswith('include:')
+                               for ln in text.splitlines()):
+        text = _expand_includes(text, url)
     entries = []
     for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith('#') or line.startswith('//'):
+        # v2fly data files annotate entries with trailing comments
+        # (`gramotei.online      # Platform for learning russian`), so a comment
+        # cut has to happen before anything else.
+        line = raw.split('#', 1)[0].strip()
+        if not line or line.startswith('//') or line.startswith(';'):
             continue
+        # v2fly attributes (`domain@ads`, `foo.ru @telemetry`) select a geosite
+        # category; this master publishes one flat set, so they are dropped.
+        if line.split(':', 1)[0] not in ('keyword', 'regexp', 'regex'):
+            line = line.split('@', 1)[0].strip()
+            if not line:
+                continue
         if line.startswith(('{', '[')) or line.startswith('SRS'):
             raise APIError(422, 'master.ruleset_format_unsupported')
         if ':' in line and line.split(':', 1)[0] in ('domain', 'full', 'include', 'keyword',
@@ -203,7 +263,7 @@ def import_source(db, kind, version, url, now, source=None):
     if not rulesets.valid_version(version):
         raise APIError(422, 'master.ruleset_version')
     validate_source_url(url)
-    text = parse_entries(kind, fetch_source(url))
+    text = parse_entries(kind, fetch_source(url), url)
     normal, entries, digest = rulesets.normalize(kind, text)
     from .models import RuleSet
     row = RuleSet(kind=kind, version=version, sha256=digest, entries=entries,
@@ -225,7 +285,7 @@ def refresh_source(db, source, now):
     from .models import RuleSet
 
     validate_source_url(source.url)
-    text = parse_entries(source.kind, fetch_source(source.url))
+    text = parse_entries(source.kind, fetch_source(source.url), source.url)
     normal, entries, digest = rulesets.normalize(source.kind, text)
     current = None
     if source.version:

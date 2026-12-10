@@ -91,7 +91,8 @@ function AppRoutes({ magicProof, portalLink, emailProof, resetProof }: {
   return <Routes>
     <Route path="/login" element={magicProof !== null ? <MagicSignIn proof={magicProof} kind="magic" />
       : portalLink !== null ? <MagicSignIn proof={portalLink} kind="link" /> : <AuthForm />} />
-    <Route path="/portal/login" element={<PortalLogin />} />
+    <Route path="/portal/login" element={magicProof !== null ? <MagicSignIn proof={magicProof} kind="magic" />
+      : portalLink !== null ? <MagicSignIn proof={portalLink} kind="link" /> : <PortalLogin />} />
     <Route path="/portal/password/forgot" element={<PortalPasswordForgot />} />
     <Route path="/portal/password/reset" element={<PortalPasswordReset token={resetProof} />} />
     <Route path="/portal/email/confirm" element={<PortalEmailConfirm token={emailProof} />} />

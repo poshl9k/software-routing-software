@@ -62,6 +62,20 @@ async def test_publication_is_admin_only_immutable_and_served_by_exact_version(m
                            '  - "example.com"\n'
                            '  - "+.example.net"\n')
 
+    plain = await client.get('/api/rulesets/domain/ru-2026-11-01.txt')
+    assert plain.status_code == 200
+    assert plain.headers['content-type'].startswith('text/plain')
+    assert plain.headers['etag'].strip('"') == published.json()['sha256']
+    assert plain.text == 'example.com\n+.example.net\n'
+
+    latest = await client.get('/api/rulesets/domain/current.txt')
+    assert latest.status_code == 200
+    assert latest.text == plain.text
+
+    missing = await client.get('/api/rulesets/ipcidr/current.txt')
+    assert missing.status_code == 404
+    assert missing.json()['error']['code'] == 'master.ruleset_not_found'
+
     duplicate = await client.post('/api/master-admin/rulesets', json=body)
     assert duplicate.status_code == 409
     assert duplicate.json()['error']['code'] == 'master.ruleset_exists'

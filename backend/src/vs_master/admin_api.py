@@ -528,7 +528,7 @@ def issue_portal_link(account_id: int, request: Request, db: Session = Depends(g
     audit(db, 'subscriber.portal_link_issue', str(account_id), now(request))
     db.commit()
     origin = rulesets.public_url(db) or str(request.base_url).rstrip('/')
-    return {'token': token, 'cabinet_url': f'{origin}/login#link={token}'}
+    return {'token': token, 'cabinet_url': f'{origin}/portal/login#link={token}'}
 
 
 @router.post('/invites', status_code=201)

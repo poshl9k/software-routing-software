@@ -1,0 +1,36 @@
+# Caddy на мастере 48.103.254.105 (источник истины для репозитория).
+# Отдаётся vs-master-web на 127.0.0.1:8440; публичная заглушка — /var/www/vell-serv.
+# Роли host (host_guard / VS_MASTER_HOST_ROLES) пока не включены: приложение
+# обслуживает любой Host, поэтому все три имени работают одинаково.
+
+my.poshl9k.ru {
+	reverse_proxy 127.0.0.1:8440
+}
+
+vell-serv.xyz {
+	# Публичный API (контент, загрузки, поддержка, health) живёт в мастер-приложении.
+	@api path /api/* /health
+	reverse_proxy @api 127.0.0.1:8440
+	root * /var/www/vell-serv
+	encode gzip zstd
+	file_server
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		Strict-Transport-Security "max-age=31536000"
+		Content-Security-Policy "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'none'; frame-ancestors 'none'"
+	}
+}
+
+my.vell-serv.xyz {
+	encode gzip zstd
+	# Кабинет живёт под /portal; корень хоста гейт закрывает как админский shell.
+	@root path /
+	redir @root /portal/ 302
+	reverse_proxy 127.0.0.1:8440
+}
+
+admin.vell-serv.xyz {
+	encode gzip zstd
+	reverse_proxy 127.0.0.1:8440
+}

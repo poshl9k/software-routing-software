@@ -1,6 +1,7 @@
 /** Remove a proof from the URL before rendering or issuing any request. */
 function take(name: string): string | null {
-  if (window.location.pathname !== "/login" || !window.location.hash.startsWith("#")) return null;
+  const SIGN_IN_PATHS = new Set(["/login", "/portal/login"]);
+  if (!SIGN_IN_PATHS.has(window.location.pathname) || !window.location.hash.startsWith("#")) return null;
   const value = new URLSearchParams(window.location.hash.slice(1)).get(name) ?? "";
   if (!value) return null;
   window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);

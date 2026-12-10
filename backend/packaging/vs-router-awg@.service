@@ -18,8 +18,11 @@ ExecStartPost=/usr/bin/python3 -m vs_router.agent.tunnel_start %i
 ExecStartPost=-/usr/bin/python3 -m vs_router.agent.tunnel_policy
 Restart=on-failure
 TimeoutStartSec=90
-CapabilityBoundingSet=CAP_NET_ADMIN
-AmbientCapabilities=CAP_NET_ADMIN
+# CAP_NET_BIND_SERVICE: a server tunnel may listen on a privileged port
+# (udp/443 is a common stealth choice); without this the daemon dies with
+# "bind: permission denied" and the whole apply fails at the wireguard phase.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
 UMask=0077
 

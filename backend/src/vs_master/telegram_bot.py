@@ -135,7 +135,7 @@ class Bot:
             return ('Постоянная ссылка на кабинет. Не пересылайте её: она заменяет пароль.',
                     {'inline_keyboard': [
                         [{'text': 'Открыть кабинет',
-                          'url': f'{self.public_url}/login#link={token}'}],
+                          'url': f'{self.public_url}/portal/login#link={token}'}],
                     ]})
         with Session(self.engine) as db:
             subscription = db.scalar(select(Subscription).where(

@@ -1,4 +1,5 @@
 """Routing policy contract and profile safety, without host networking."""
+import base64
 import json
 from ipaddress import ip_address, ip_network
 from pathlib import Path
@@ -608,3 +609,72 @@ def test_criterion_8_render_panel_valid_router_refuses_before_generator(monkeypa
     generator.assert_not_called()
     assert fs.files == {}
     assert executor.calls == []
+
+
+def test_device_rule_also_matches_vless_inbound_user():
+    """A device reaches the host both as a peer and as a VLESS inbound user.
+
+    ADR-0034 names the inbound user ``<subscriber>_<device>``; without the user
+    matcher a VLESS session would not match its device policy and would be
+    rejected by the fail-closed rule below.
+    """
+    data = minimal_render_document()
+    data['inbounds'] = [{
+        'tag': 'vless_in', 'listen_port': 8443,
+        'server_name': 'www.microsoft.com', 'handshake_dest': '127.0.0.1:8444',
+        'private_key': SECRET, 'public_key': base64.urlsafe_b64encode(
+            bytes(range(32))).decode(), 'short_ids': ['0123abcd'],
+        'users': [{'name': 'alice_phone', 'uuid': SECRET}],
+    }]
+    rules = user_rules(render_document(data))
+    subject = rules[0]['rules'][0] if rules[0].get('type') == 'logical' else rules[0]
+    # The device rule is an AND of (compound subject) and its destination.
+    assert rules[0]['type'] == 'logical' and rules[0]['mode'] == 'and'
+    assert subject == {'type': 'logical', 'mode': 'or', 'rules': [
+        {'source_ip_cidr': ['10.66.66.2/32']},
+        {'user': ['alice_phone']},
+    ]}
+    assert {'user': ['alice_phone'], 'action': 'reject'} in rules
+
+
+def test_no_inbounds_keeps_flat_device_rule():
+    """Hosts without a public inbound must render byte-identical rules."""
+    data = minimal_render_document()
+    rules = user_rules(render_document(data))
+    assert rules[0] == {'source_ip_cidr': ['10.66.66.2/32'],
+                        'domain_suffix': ['example.org'],
+                        'action': 'route',
+                        'outbound': 'routing-tunnel:client_vpn'}
+
+
+def test_inbound_subject_routes_vless_sessions():
+    """Sessions arriving at a public inbound carry no address of their own."""
+    data = minimal_render_document()
+    data['inbounds'] = [{
+        'tag': 'vless_in', 'listen_port': 8443,
+        'server_name': 'www.microsoft.com', 'handshake_dest': '127.0.0.1:443',
+        'private_key': SECRET, 'public_key': base64.urlsafe_b64encode(
+            bytes(range(32))).decode(), 'short_ids': ['0123abcd'],
+        'users': [{'name': 'alice_phone', 'uuid': SECRET}],
+    }]
+    data['routing_rules'] = [
+        {'name': 'vless_to_tunnel', 'ip_cidr': ['0.0.0.0/0'],
+         'subject': {'kind': 'inbound', 'inbound': 'vless_in'},
+         'exit': {'kind': 'tunnel', 'name': 'client_vpn'}},
+    ]
+    rules = user_rules(render_document(data))
+    assert rules[0] == {'inbound': ['vless_in'], 'ip_cidr': ['0.0.0.0/0'],
+                        'action': 'route', 'outbound': 'routing-tunnel:client_vpn'}
+
+
+def test_inbound_subject_requires_a_declared_inbound():
+    data = minimal_render_document()
+    data['routing_rules'] = [
+        {'name': 'vless_to_tunnel', 'ip_cidr': ['0.0.0.0/0'],
+         'subject': {'kind': 'inbound', 'inbound': 'ghost'},
+         'exit': {'kind': 'tunnel', 'name': 'client_vpn'}},
+    ]
+    with pytest.raises(APIError) as failure:
+        parse_configuration(data)
+    assert any(detail['message'] == 'routing.inbound_reference'
+               for detail in failure.value.details), failure.value.details

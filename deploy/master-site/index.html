@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vell-serv</title>
+<meta name="description" content="vell-serv — сервис доступа к сети: новости, инструкции, загрузки клиентов и вход в кабинет.">
+<meta name="robots" content="noindex">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0d10;
+    --card: #14181d;
+    --line: #232a32;
+    --fg: #e8edf2;
+    --muted: #8b97a3;
+    --accent: #4c9aff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  a { color: var(--accent); }
+  .wrap { width: 100%; max-width: 880px; margin: 0 auto; padding: 0 24px; }
+  header.site {
+    border-bottom: 1px solid var(--line);
+    position: sticky; top: 0; background: rgba(11,13,16,.92); backdrop-filter: blur(8px);
+  }
+  header.site .wrap { display: flex; align-items: center; gap: 24px; height: 60px; }
+  .brand { font-weight: 600; font-size: 18px; letter-spacing: .2px; color: var(--fg); text-decoration: none; }
+  nav { display: flex; gap: 18px; margin-left: auto; flex-wrap: wrap; }
+  nav a { color: var(--muted); text-decoration: none; font-size: 15px; }
+  nav a:hover, nav a.active { color: var(--fg); }
+  main { padding: 40px 0 72px; min-height: 60vh; }
+  h1 { font-size: 30px; line-height: 1.25; margin: 0 0 12px; }
+  h2 { font-size: 20px; margin: 32px 0 12px; }
+  p.lead { color: var(--muted); margin: 0 0 28px; max-width: 640px; }
+  .grid { display: grid; gap: 14px; }
+  .card {
+    display: block; text-decoration: none; color: inherit;
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px;
+  }
+  .card:hover { border-color: #33404c; }
+  .card h3 { margin: 0 0 6px; font-size: 17px; }
+  .card time { color: var(--muted); font-size: 13px; }
+  .empty { color: var(--muted); border: 1px dashed var(--line); border-radius: 14px; padding: 20px; }
+  .error { color: #ff9a9a; border: 1px solid #5a2a2a; background: #1c1416; border-radius: 14px; padding: 16px 20px; }
+  .row { display: flex; justify-content: space-between; gap: 16px; align-items: baseline; flex-wrap: wrap; }
+  .btn {
+    display: inline-block; padding: 10px 16px; border-radius: 10px; border: 1px solid var(--line);
+    color: var(--fg); text-decoration: none; font-size: 15px;
+  }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #06111f; font-weight: 600; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 24px 0 0; }
+  article h1 { margin-bottom: 6px; }
+  .meta { color: var(--muted); font-size: 13px; margin-bottom: 24px; }
+  .body h2 { margin-top: 28px; }
+  .body ul, .body ol { padding-left: 22px; }
+  .body code { background: #1b2127; padding: 1px 5px; border-radius: 4px; font-size: 14px; }
+  .body pre { background: #1b2127; padding: 14px; border-radius: 10px; overflow-x: auto; }
+  .body blockquote { border-left: 3px solid var(--line); margin: 16px 0; padding-left: 14px; color: var(--muted); }
+  .back { font-size: 14px; color: var(--muted); text-decoration: none; display: inline-block; margin-bottom: 20px; }
+  footer { border-top: 1px solid var(--line); padding: 20px 0 40px; color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="#/">vell-serv</a>
+    <nav>
+      <a href="#/news" data-nav="news">Новости</a>
+      <a href="#/wiki" data-nav="wiki">Инструкции</a>
+      <a href="#/downloads" data-nav="downloads">Загрузки</a>
+      <a href="https://my.vell-serv.xyz/portal/">Кабинет</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap" id="app">
+  <h1>Загружаем…</h1>
+</main>
+
+<footer>
+  <div class="wrap">
+    vell-serv.xyz · <a href="https://t.me/master_vsr_bot" rel="noopener">Telegram-бот</a> ·
+    <a href="https://my.vell-serv.xyz/portal/">кабинет</a>
+  </div>
+</footer>
+<script src="/site.js"></script>
+</body>
+</html>

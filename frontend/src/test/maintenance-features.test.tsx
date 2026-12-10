@@ -87,7 +87,7 @@ it("connects the node to the master from the authenticated maintenance UI withou
   const fetch=setup(emptyConfiguration,(path,init)=>{
     if(path==="/api/host/master-bridge"&&!init?.method)return new Response(JSON.stringify(status));
     if(path==="/api/host/master-bridge"&&init?.method==="POST"){
-      expect(JSON.parse(String(init.body))).toEqual({token,hostname:"my.poshl9k.ru",source_ip:"85.209.159.130"});
+      expect(JSON.parse(String(init.body))).toEqual({token,hostname:"entry.vell-serv.xyz",source_ip:"85.209.159.130"});
       status={credential_installed:true,credential_state:"pending_verification",publication_state:"configured_on_disk"};
       return new Response(JSON.stringify(status));
     }
@@ -99,13 +99,13 @@ it("connects the node to the master from the authenticated maintenance UI withou
   expect(await screen.findByText(/Токен ещё не установлен/)).toBeVisible();
   expect(screen.getByRole("button",{name:"Сохранить и подключить"})).toBeEnabled();
   await user.type(screen.getByLabelText(/Токен из мастер-портала/),token);
-  await user.type(screen.getByLabelText(/Домен мастера/),"my.poshl9k.ru");
+  await user.type(screen.getByLabelText(/Домен этой панели/),"entry.vell-serv.xyz");
   await user.type(screen.getByLabelText(/Исходящий IP мастера/),"85.209.159.130");
   await user.click(screen.getByRole("button",{name:"Сохранить и подключить"}));
   expect(await screen.findByText(/Ожидается подтверждение мастера/)).toBeVisible();
   expect(screen.getByLabelText(/Токен из мастер-портала/)).toHaveValue("");
   expect(screen.queryByText(token)).toBeNull();
-  expect(fetch).toHaveBeenCalledWith("/api/host/master-bridge",expect.objectContaining({method:"POST",body:JSON.stringify({token,hostname:"my.poshl9k.ru",source_ip:"85.209.159.130"})}));
+  expect(fetch).toHaveBeenCalledWith("/api/host/master-bridge",expect.objectContaining({method:"POST",body:JSON.stringify({token,hostname:"entry.vell-serv.xyz",source_ip:"85.209.159.130"})}));
 });
 
 it("shows verified master connectivity and hides the onboarding token field",async()=>{
@@ -128,7 +128,7 @@ it("explains a rejected master token and retains it only in the editable form fo
   const user=userEvent.setup();
   await screen.findByText(/Токен ещё не установлен/);
   await user.type(screen.getByLabelText(/Токен из мастер-портала/),token);
-  await user.type(screen.getByLabelText(/Домен мастера/),"my.poshl9k.ru");
+  await user.type(screen.getByLabelText(/Домен этой панели/),"entry.vell-serv.xyz");
   await user.type(screen.getByLabelText(/Исходящий IP мастера/),"85.209.159.130");
   await user.click(screen.getByRole("button",{name:"Сохранить и подключить"}));
   expect(await screen.findByText(/Мастер не принял токен\. Проверьте поле ниже/)).toBeVisible();
@@ -150,7 +150,7 @@ it("marks and focuses the master IP field when the node rejects its format",asyn
   const user=userEvent.setup();
   await screen.findByText(/Токен ещё не установлен/);
   await user.type(screen.getByLabelText(/Токен из мастер-портала/),token);
-  await user.type(screen.getByLabelText(/Домен мастера/),"my.poshl9k.ru");
+  await user.type(screen.getByLabelText(/Домен этой панели/),"entry.vell-serv.xyz");
   await user.type(screen.getByLabelText(/Исходящий IP мастера/),"not-an-ip");
   await user.click(screen.getByRole("button",{name:"Сохранить и подключить"}));
   expect(await screen.findByText(/Адрес мастера не принят/)).toBeVisible();
@@ -330,7 +330,7 @@ it("renews the published master route without re-entering the token",async()=>{
   const fetch=setup(emptyConfiguration,(path,init)=>{
     if(path==="/api/host/master-bridge"&&!init?.method)return new Response(JSON.stringify(status));
     if(path==="/api/host/master-bridge/publication"&&init?.method==="PUT"){
-      expect(JSON.parse(String(init.body))).toEqual({hostname:"my.poshl9k.ru",source_ip:"48.103.254.105"});
+      expect(JSON.parse(String(init.body))).toEqual({hostname:"entry.vell-serv.xyz",source_ip:"48.103.254.105"});
       status={credential_installed:true,credential_state:"verified",publication_state:"configured_on_disk"};
       return new Response(JSON.stringify(status));
     }
@@ -341,9 +341,9 @@ it("renews the published master route without re-entering the token",async()=>{
   await screen.findByText("admin");
   expect(await screen.findByText(/Мастер подтвердил токен/)).toBeVisible();
   expect(screen.queryByLabelText(/Токен из мастер-портала/)).toBeNull();
-  await user.type(screen.getByLabelText(/Домен мастера/),"my.poshl9k.ru");
+  await user.type(screen.getByLabelText(/Домен этой панели/),"entry.vell-serv.xyz");
   await user.type(screen.getByLabelText(/Исходящий IP мастера/),"48.103.254.105");
   await user.click(screen.getByRole("button",{name:"Обновить маршрут"}));
-  await waitFor(()=>expect(fetch).toHaveBeenCalledWith("/api/host/master-bridge/publication",expect.objectContaining({method:"PUT",body:JSON.stringify({hostname:"my.poshl9k.ru",source_ip:"48.103.254.105"})})));
+  await waitFor(()=>expect(fetch).toHaveBeenCalledWith("/api/host/master-bridge/publication",expect.objectContaining({method:"PUT",body:JSON.stringify({hostname:"entry.vell-serv.xyz",source_ip:"48.103.254.105"})})));
   expect(await screen.findByText(/мастер принимается с нового адреса/)).toBeVisible();
 });

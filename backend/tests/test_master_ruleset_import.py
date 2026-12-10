@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from vs_master import ruleset_import
+from vs_router.api.errors import APIError
 from vs_master.app import create_master_app
 from vs_master.models import Audit, Base, RuleSet, make_engine
 
@@ -121,7 +122,9 @@ async def test_import_refuses_private_resolution(master, monkeypatch, address):
 
 @pytest.mark.parametrize('body,code', [
     (b'keyword:bank', 'master.ruleset_format_unsupported'),
-    (b'include:tld-ru', 'master.ruleset_format_unsupported'),
+    # An include whose target cannot be fetched is a fetch failure, not a
+    # silently shrunken list; an include that resolves to nothing is empty.
+    (b'include:tld-ru', 'master.ruleset_content'),
     (b'[\n{"domain": "example.ru"}\n]', 'master.ruleset_format_unsupported'),
     (b'', 'master.ruleset_content'),
 ])
@@ -319,3 +322,40 @@ async def test_ipcidr_source_keeps_ipv6_prefixes(master, monkeypatch):
     assert response.json()['entries'] == 2
     served = await client.get('/api/rulesets/ipcidr/tg-ips-1.yaml')
     assert '2001:67c:4e8::/48' in served.text
+
+
+def test_domain_includes_are_expanded(monkeypatch):
+    """`category-ru` is mostly `include:` lines; the master must inline them."""
+    base = ('https://raw.githubusercontent.com/v2fly/domain-list-community/'
+            'master/data/category-ru')
+    bodies = {base: 'include:tld-ru\ninclude:category-bank-ru\nru.com\n',
+              base.replace('category-ru', 'tld-ru'): 'ru\nsu\n# TLD labels\n',
+              base.replace('category-ru', 'category-bank-ru'):
+                  'full:sber.ru\ninclude:tld-ru\n'}
+    monkeypatch.setattr(ruleset_import, 'fetch_source', bodies.__getitem__)
+    monkeypatch.setattr(ruleset_import, 'validate_source_url', lambda url: url)
+
+    text = ruleset_import.parse_entries('domain', bodies[base], base)
+    entries = text.split()
+    assert '+.ru' in entries and '+.su' in entries
+    assert 'sber.ru' in entries and 'ru.com' in entries
+    assert entries.count('+.ru') == 1, 'a repeated include must not duplicate'
+
+
+def test_domain_include_without_url_still_refuses(monkeypatch):
+    """An include that cannot be resolved must fail, not vanish."""
+    monkeypatch.setattr(ruleset_import, 'validate_source_url', lambda url: url)
+    with pytest.raises(APIError) as excinfo:
+        ruleset_import.parse_entries('domain', 'include:tld-ru\nru.com\n')
+    assert excinfo.value.code == 'master.ruleset_format_unsupported'
+
+
+def test_domain_include_cycle_and_depth_are_bounded(monkeypatch):
+    base = ('https://raw.githubusercontent.com/v2fly/domain-list-community/'
+            'master/data/category-ru')
+    loop = {base: 'include:category-ru\n'}
+    monkeypatch.setattr(ruleset_import, 'fetch_source', loop.__getitem__)
+    monkeypatch.setattr(ruleset_import, 'validate_source_url', lambda url: url)
+    # A self-include resolves once and is then cut by `seen`, so the payload is
+    # empty rather than infinite; normalize() is what rejects an empty list.
+    assert ruleset_import.parse_entries('domain', loop[base], base).strip() == ''
