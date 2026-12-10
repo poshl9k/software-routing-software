@@ -158,7 +158,7 @@ async def test_master_bot_registers_then_edits_menu_and_issues_standing_link(mon
         buttons = calls[3][1]['reply_markup']['inline_keyboard']
         assert buttons[0][0]['text'] == 'Открыть кабинет'
         link = buttons[0][0]['url']
-        assert link.startswith('https://master.example/login#link=')
+        assert link.startswith('https://master.example/portal/login#link=')
         assert '#token=' not in link
         token = link.partition('link=')[2]
         assert token and token not in calls[3][1]['text']

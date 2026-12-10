@@ -367,7 +367,7 @@ def test_existing_stable_link_and_magic_paths_are_unchanged(rig):
     bot = Bot(engine, None, public_url='https://my.example', clock=lambda: NOW)
     text, markup = bot.reply(CHAT, 'login')
     url = markup['inline_keyboard'][0][0]['url']
-    assert url.startswith('https://my.example/login#link=')
+    assert url.startswith('https://my.example/portal/login#link=')
     assert '#token=' not in url and '/login-code' not in url
     assert 'Постоянная ссылка' in text
 

@@ -273,7 +273,7 @@ def test_migration_annuls_old_demo_even_if_tariff_was_renamed(tmp_path, monkeypa
                                     "WHERE name = 'Демо'"))
         monkeypatch.setenv('VS_MASTER_LEGACY_DEMO_TARIFF_IDS', str(renamed_id))
         command.upgrade(config, 'head')
-        assert ScriptDirectory.from_config(config).get_current_head() == '0028_master_demo_rules'
+        assert ScriptDirectory.from_config(config).get_current_head() == '0029_master_ru_domain_source'
         with engine.connect() as connection:
             assert connection.scalar(text(
                 "SELECT kind FROM master_subscriptions WHERE account_id = 1")) == 'legacy_demo'
