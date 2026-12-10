@@ -82,7 +82,10 @@ async def test_configured_hosts_are_role_scoped_and_unknown_host_denied(gated):
     allowed = await request(client, 'admin.vell-serv.xyz', 'GET', admin_path)
     assert allowed.status_code == 401, allowed.text  # route visible, admin auth still required
 
-    unknown = await request(client, 'evil.example', 'GET', '/health')
+    # Liveness answers any Host (the installer probes loopback); data does not.
+    health_any = await request(client, 'evil.example', 'GET', '/health')
+    assert health_any.status_code == 200, health_any.text
+    unknown = await request(client, 'evil.example', 'GET', '/api/content/news')
     assert unknown.status_code == 404
     assert code(unknown) == 'host.unknown'
 
@@ -458,3 +461,18 @@ async def test_portal_host_serves_bot_sign_in_screen(static_app):
     denied = await request(client, 'vell-serv.xyz', 'GET', '/login')
     assert denied.status_code == 404, denied.text
     assert code(denied) == 'host.route_not_allowed'
+
+
+def test_loopback_health_probe_is_not_denied_by_the_host_gate(monkeypatch):
+    """The installer probes http://127.0.0.1:8440/health without a published Host."""
+    roles = {'vell-serv.xyz': 'public', 'admin.vell-serv.xyz': 'admin'}
+
+    class Request:
+        def __init__(self, path):
+            self.headers = {'host': '127.0.0.1:8440'}
+            self.url = type('Url', (), {'path': path})()
+
+    from vs_master.host_guard import gate
+    assert gate(Request('/health'), roles) == ('public', None)
+    # Everything else on an unknown host stays closed.
+    assert gate(Request('/api/master-admin/nodes'), roles) == (None, 'host.unknown')

@@ -170,6 +170,12 @@ def gate(request, roles):
     host = normalize_host(host_header)
     role = roles.get(host)
     if role is None:
+        # Liveness is not data: the installer, the updater and systemd probes
+        # call ``/health`` on the loopback address, whose Host is not one of the
+        # published names. Denying it made a correct install exit non-zero at
+        # its own readiness check.
+        if request.url.path == '/health':
+            return 'public', None
         return None, 'host.unknown'
     allowed = path_roles(request.url.path)
     if allowed is None or role not in allowed:
