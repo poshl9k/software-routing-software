@@ -1,0 +1,244 @@
+diff --git a/backend/src/vs_router/agent/daemon.py b/backend/src/vs_router/agent/daemon.py
+index f8f5d25..14badd4 100644
+--- a/backend/src/vs_router/agent/daemon.py
++++ b/backend/src/vs_router/agent/daemon.py
+@@ -17,7 +17,8 @@ from pydantic import ValidationError
+ from sqlalchemy import create_engine, select
+ from sqlalchemy.orm import Session
+ 
+-from .apply import ApplyEngine, ApplyError, ApplyResult, APPLIED_DIR
++from .apply import (ApplyEngine, ApplyError, ApplyResult, APPLIED_DIR,
++                    native_srs_validator)
+ from .rpc import PARAMS, RPCRequest, RPCResponse, RPCError
+ from ..db import ConfigurationRow
+ 
+@@ -447,59 +448,29 @@ def make_handlers(engine, database, updater=None, runtime_engine=None, clash_cli
+     updater_holder = [updater]
+ 
+     def source_bind_address():
+-        """Source address for agent fetches: the first confirmed client tunnel.
+-
+-        On this product management may have no internet route while a client
+-        tunnel does (sing-box uses it as ``download_detour``). Binding the
+-        pinned HTTPS socket to that tunnel address reproduces the detour for
+-        the agent downloader. An explicit env var wins.
++        """Only an explicit operator override pins the agent fetch source.
++
++        Incident 10.10: the old default silently bound every source download to
++        the first confirmed client tunnel, so remote rule-sets always left via
++        that tunnel even when direct HTTPS worked. The default is now an
++        unbound (direct) socket. An explicit ``VS_ROUTER_SOURCE_BIND_ADDRESS``
++        still pins the source on hosts whose management uplink cannot reach the
++        sources; it is the operator's decision, not an inferred tunnel.
+         """
+-        explicit = os.environ.get('VS_ROUTER_SOURCE_BIND_ADDRESS')
+-        if explicit:
+-            return explicit
+-        try:
+-            with Session(database) as db:
+-                row = db.scalar(select(ConfigurationRow)
+-                                .where(ConfigurationRow.status == 'confirmed')
+-                                .order_by(ConfigurationRow.id.desc()))
+-                if row is None:
+-                    return None
+-                configuration = row.snapshot().configuration
+-                tunnel_names = {t.interface for t in configuration.tunnels
+-                                if t.role == 'client'}
+-                for interface in configuration.interfaces:
+-                    if interface.name not in tunnel_names:
+-                        continue
+-                    for address in interface.addresses:
+-                        host = str(address).split('/', 1)[0]
+-                        if ':' not in host:
+-                            return host
+-        except Exception:
+-            return None
+-        return None
++        return os.environ.get('VS_ROUTER_SOURCE_BIND_ADDRESS') or None
+ 
+     def source_bind_interface():
+-        explicit = os.environ.get('VS_ROUTER_SOURCE_BIND_INTERFACE')
+-        if explicit:
+-            return explicit
+-        try:
+-            with Session(database) as db:
+-                row = db.scalar(select(ConfigurationRow)
+-                                .where(ConfigurationRow.status == 'confirmed')
+-                                .order_by(ConfigurationRow.id.desc()))
+-                if row is None:
+-                    return None
+-                configuration = row.snapshot().configuration
+-                return next((t.interface for t in configuration.tunnels
+-                             if t.role == 'client'), None)
+-        except Exception:
+-            return None
++        """Explicit override only; no implicit first-tunnel binding (10.10)."""
++        return os.environ.get('VS_ROUTER_SOURCE_BIND_INTERFACE') or None
+ 
+     def source_fallback_binds():
+         """Every confirmed client tunnel with an IPv4 address, as (addr, iface).
+ 
+         A source that opts into ``tunnel_fallback`` is retried through these in
+-        order when the default path cannot carry the download.
++        interface order when the direct path cannot carry the download. This
++        deliberately includes tunnels that carry no subscriber exit: the bound
++        fetch is routed by ``SO_BINDTODEVICE`` and the tunnel's policy table,
++        not by the subscriber routing policy.
+         """
+         try:
+             with Session(database) as db:
+@@ -531,7 +502,8 @@ def make_handlers(engine, database, updater=None, runtime_engine=None, clash_cli
+                 os.environ.get('VS_ROUTER_PRESET_SOURCE_KEYS', '')),
+                 bind_address=source_bind_address(),
+                 bind_interface=source_bind_interface(),
+-                fallback_binds=source_fallback_binds())
++                fallback_binds=source_fallback_binds(),
++                srs_validator=native_srs_validator())
+         # Re-read the tunnels: the updater is memoized, the configuration is not.
+         updater_holder[0].set_fallback_binds(source_fallback_binds())
+         return updater_holder[0]
+diff --git a/backend/src/vs_router/agent/tunnel_policy.py b/backend/src/vs_router/agent/tunnel_policy.py
+index 04f93af..7999c7d 100644
+--- a/backend/src/vs_router/agent/tunnel_policy.py
++++ b/backend/src/vs_router/agent/tunnel_policy.py
+@@ -18,14 +18,29 @@ import json
+ from ..generators import marks
+ 
+ STATE_PATH = "/etc/vs-router/applied/tunnel-policy.json"
+-RULE_PRIORITY_BASE = 33000
++#: The kernel's built-in ``main`` rule has preference 32766. A selector placed
++#: above it is never consulted when main carries a default route, so a fetch
++#: bound to a tunnel address silently leaves through the WAN. Keep tunnel
++#: selectors below main but after the capture policy (priority 100).
++MAIN_TABLE_RULE_PRIORITY = 32766
++RULE_PRIORITY_BASE = 32000
+ 
+ 
+ def plan(configuration) -> list[dict]:
+-    """Tables needed by tunnel exits, in a stable order.
++    """Tables that make a source address reach its tunnel, in a stable order.
+ 
+-    Only a client tunnel with an explicit source address can be selected this
+-    way; a server tunnel has no single local address to key on.
++    Two kinds of source need a selector:
++
++    * a tunnel exit with an explicit source address — a subscriber segment
++      uses it as its outbound;
++    * every client tunnel's own IPv4 address — the agent's source updater and
++      the engine's ``download_detour`` may bind a remote download to a client
++      tunnel that carries no subscriber exit at all. Without a selector such
++      a bound socket falls through to the main default (WAN) with a tunnel
++      source and the fetch times out.
++
++    Only a client tunnel has a single local address to key on; a server tunnel
++    is not a candidate and contributes no entry.
+     """
+     tunnels = {tunnel.name: tunnel.interface for tunnel in configuration.tunnels}
+     wanted = set()
+@@ -37,6 +52,16 @@ def plan(configuration) -> list[dict]:
+         interface = tunnels.get(exit_value.name)
+         if interface:
+             wanted.add((exit_value.source, interface))
++    client_interfaces = {tunnel.interface for tunnel in configuration.tunnels
++                         if tunnel.role == 'client' and tunnel.interface}
++    for interface in configuration.interfaces:
++        if interface.name not in client_interfaces:
++            continue
++        for address in interface.addresses:
++            source = str(address).split('/', 1)[0]
++            if ':' not in source:
++                wanted.add((source, interface.name))
++                break
+     ordered = sorted(wanted)
+     if len(ordered) > marks.POLICY_TABLE_LIMIT:
+         raise ValueError("networkd.policy_table_exhausted")
+@@ -54,31 +79,75 @@ def _rules(executor) -> str:
+     return output
+ 
+ 
++def _parse_rules(live: str) -> set[tuple[int, str, int]]:
++    """(priority, source, table) tuples from ``ip -4 rule show`` text.
++
++    Unparsable lines are ignored: an executor that cannot answer is not a
++    reason to delete or duplicate a selector.
++    """
++    parsed = set()
++    for line in live.splitlines():
++        preference, colon, rest = line.partition(':')
++        if not colon or not preference.strip().isdigit():
++            continue
++        tokens = rest.split()
++        try:
++            source = tokens[tokens.index('from') + 1]
++            table = int(tokens[tokens.index('lookup') + 1])
++        except (ValueError, IndexError):
++            continue
++        parsed.add((int(preference.strip()), source, table))
++    return parsed
++
++
+ def sync(executor, filesystem, entries, path=STATE_PATH) -> list[str]:
+-    """Install the tables for ``entries`` and retire the ones no longer wanted."""
++    """Install ``entries`` and retire every selector that is no longer wanted.
++
++    Both the on-disk state and the live rule list are consulted: a selector
++    left at the old 33000 preference (below the main default in precedence)
++    must be removed even if the state file is missing or stale, otherwise the
++    new, effective rule is never added and a tunnel-bound fetch still leaves
++    through the WAN with a tunnel source.
++    """
+     try:
+         previous = json.loads(filesystem.read(path))
+     except (OSError, ValueError):
+         previous = []
+-    current = {(entry["source"], entry["interface"], entry["table"], entry["priority"])
+-               for entry in entries}
+-    removed = [item for item in previous
+-               if (item["source"], item["interface"], item["table"], item["priority"]) not in current]
++    if not isinstance(previous, list):
++        previous = []
++    wanted = {(entry["source"], int(entry["table"]), int(entry["priority"]))
++              for entry in entries}
++    present = _parse_rules(_rules(executor))
++    obsolete = set()
++    for item in previous:
++        if not isinstance(item, dict):
++            continue
++        try:
++            selector = (item["source"], int(item["table"]), int(item["priority"]))
++        except (KeyError, TypeError, ValueError):
++            continue
++        if selector not in wanted:
++            obsolete.add(selector)
++    first_table = marks.TUNNEL_POLICY_TABLE_BASE
++    last_table = first_table + marks.POLICY_TABLE_LIMIT
++    for priority, source, table in present:
++        if first_table <= table < last_table and (source, table, priority) not in wanted:
++            obsolete.add((source, table, priority))
+     changes = []
+-    for item in removed:
+-        executor.run(["ip", "-4", "rule", "del", "from", item["source"],
+-                      "lookup", str(item["table"]), "priority", str(item["priority"])], 15)
+-        executor.run(["ip", "-4", "route", "flush", "table", str(item["table"])], 15)
+-        changes.append(f"removed {item['source']} -> table {item['table']}")
+-    live = _rules(executor)
++    for source, table, priority in sorted(obsolete):
++        executor.run(["ip", "-4", "rule", "del", "from", source,
++                      "lookup", str(table), "priority", str(priority)], 15)
++        executor.run(["ip", "-4", "route", "flush", "table", str(table)], 15)
++        changes.append(f"removed {source} -> table {table} priority {priority}")
+     for entry in entries:
+         executor.run(["ip", "-4", "route", "replace", "default", "dev", entry["interface"],
+                       "table", str(entry["table"])], 15)
+-        selector = f"from {entry['source']} lookup {entry['table']}"
+-        if selector not in live:
++        selector = (int(entry["priority"]), entry["source"], int(entry["table"]))
++        if selector not in present:
+             executor.run(["ip", "-4", "rule", "add", "from", entry["source"],
+                           "lookup", str(entry["table"]), "priority", str(entry["priority"])], 15)
+-            changes.append(f"added {selector} priority {entry['priority']}")
++            changes.append(f"added from {entry['source']} lookup {entry['table']} "
++                           f"priority {entry['priority']}")
+     filesystem.write(path, json.dumps(entries))
+     return changes
+ 

@@ -1,0 +1,677 @@
+diff --git a/backend/src/vs_router/agent/apply.py b/backend/src/vs_router/agent/apply.py
+index 34f0651..c7794ec 100644
+--- a/backend/src/vs_router/agent/apply.py
++++ b/backend/src/vs_router/agent/apply.py
+@@ -18,7 +18,7 @@ from ..generators.caddy import generate_caddy_bundle, serialize_caddy
+ from ..secrets import decrypt_secret as _decrypt
+ from ..schema import ConfigurationVersion
+ from ..profile import capability_conflict, read_profile
+-from ..ruleset_paths import active_rule_set_path
++from ..ruleset_paths import active_rule_set_path, rule_set_kind
+ from . import tproxy_apply
+ 
+ PENDING_DIR = Path('/run/vs-router/pending')
+@@ -91,13 +91,13 @@ class LocalFileSystem:
+         path.parent.mkdir(parents=True, exist_ok=True)
+         fd, name = tempfile.mkstemp(dir=path.parent)
+         try:
+-            with os.fdopen(fd, 'w') as stream:
++            with os.fdopen(fd, 'wb' if isinstance(content, bytes) else 'w') as stream:
+                 if path.name == 'singbox.json':
+                     # Pending, applied and confirmed copies contain live credentials.
+                     # Fail closed if the agent lacks root privileges.
+                     os.fchmod(stream.fileno(), 0o600)
+                     os.fchown(stream.fileno(), 0, 0)
+-                elif path.suffix == '.rule_set':
++                elif path.suffix in ('.rule_set', '.srs'):
+                     # sing-box runs with a reduced capability set (no
+                     # CAP_DAC_OVERRIDE) and joins vs-router-web to traverse the
+                     # source tree; the group must be able to read the set.
+@@ -116,13 +116,17 @@ class LocalFileSystem:
+                 os.unlink(name)
+ 
+     def atomic_move(self, source, destination):
+-        # Stage on the destination mount before rename (/run -> /etc).
+-        self.write(destination, self.read(source))
++        # Stage on the destination mount before rename (/run -> /etc). Read raw
++        # bytes so a byte-exact .srs payload survives the move unchanged.
++        self.write(destination, Path(source).read_bytes())
+         self.remove(source)
+ 
+     def read(self, path):
+         return Path(path).read_text()
+ 
++    def read_bytes(self, path):
++        return Path(path).read_bytes()
++
+     def remove(self, path):
+         Path(path).unlink(missing_ok=True)
+ 
+@@ -252,6 +256,48 @@ def tunnel_policy_state_exists(filesystem):
+     return True
+ 
+ 
++def srs_engine_validator(executor, binary: Path | str | None = None):
++    """Build a pre-promotion engine check for a downloaded SRS payload.
++
++    The bytes go to a scratch directory, never the activated store: a minimal
++    config loads them as a local ``binary`` rule-set and the pinned
++    ``sing-box check`` must accept it before the updater promotes the bytes.
++    A rejection therefore leaves the previous last-good file untouched.
++    """
++    binary_path = str(binary or tproxy_apply.TPROXY_VALIDATORS['singbox'][0])
++
++    def validate(payload: bytes, spec) -> None:
++        from .downloader import DownloadError
++        with tempfile.TemporaryDirectory(prefix='vs-router-srs-check-') as tmp:
++            rule_set = Path(tmp) / f'{spec.name}.srs'
++            config = Path(tmp) / 'check.json'
++            rule_set.write_bytes(payload)
++            config.write_text(json.dumps({
++                'outbounds': [{'type': 'direct', 'tag': 'direct'}],
++                'route': {
++                    'rules': [{'rule_set': [spec.name], 'action': 'route',
++                               'outbound': 'direct'}],
++                    'rule_set': [{'type': 'local', 'tag': spec.name,
++                                  'format': 'binary', 'path': str(rule_set)}],
++                },
++            }), encoding='utf-8')
++            result = executor.run([binary_path, 'check', '-c', str(config)], 15)
++            if getattr(result, 'returncode', 1) != 0:
++                raise DownloadError('download.srs_engine_invalid')
++
++    return validate
++
++
++def native_srs_validator(executor=None, binary=None):
++    """Pinned engine gate for SRS bytes, shared by apply and the agent RPC.
++
++    The updater used by ``update_source`` (manual and scheduled) must apply the
++    same promotion gate as an apply-driven materialization, otherwise an RPC
++    could install an unvalidated binary set over a known-good one.
++    """
++    return srs_engine_validator(executor or SubprocessExecutor(), binary)
++
++
+ class ApplyEngine:
+     def __init__(self, *, executor=None, filesystem=None, clock: Clock = time.time,
+                  validators=None, reload_commands=None, panel_probe: Callable | None = None,
+@@ -360,15 +406,21 @@ class ApplyEngine:
+             raise ApplyError('agent.tproxy_tables_missing')
+ 
+     def _materialize_rule_sets(self, version) -> None:
+-        """Fetch and compile line-oriented sources before sing-box is installed.
++        """Fetch/validate every referenced rule set before sing-box is installed.
+ 
+-        The generator emits local rule-set paths for these formats; the files
+-        must exist before the configuration that references them is validated
+-        or activated. Downloading stays inside the agent's typed updater with
+-        the same SSRF/allowlist policy as manual refreshes.
++        The generator emits local paths for all formats (binary ``.srs`` kept
++        byte-exact, textual formats materialized as source documents). The file
++        must exist and be validated before the config referencing it is checked
++        or activated. Fetching stays inside the agent's typed updater with the
++        same SSRF/allowlist policy as manual refreshes.
+         """
++        from ..validators import referenced_rule_sets
++        # A declared source that no rule matches is not part of the rendered
++        # policy. With many declarations on one host, fetching all of them on
++        # every apply turns a single unused/unreachable URL into a stuck apply.
++        referenced = referenced_rule_sets(version.configuration)
+         sources = [source for source in version.configuration.rule_sets
+-                   if source.format in ("text-domain", "text-cidr", "geosite", "geoip")]
++                   if source.name in referenced]
+         if not sources:
+             return
+         import os
+@@ -387,38 +439,36 @@ class ApplyEngine:
+                          if ':' not in str(address).split('/', 1)[0]), None)
+             if host:
+                 fallback_binds.append((host, interface.name))
++        # Direct by default: an explicit operator override pins the fetch
++        # source. A client tunnel is used only for sources that opted into
++        # ``tunnel_fallback`` (see daemon's matching transport selection).
+         bind_address = os.environ.get('VS_ROUTER_SOURCE_BIND_ADDRESS')
+         bind_interface = os.environ.get('VS_ROUTER_SOURCE_BIND_INTERFACE')
+-        if bind_address is None and bind_interface is None:
+-            # Historical default path: the first declared client tunnel (on this
+-            # product management may have no working internet route while a
+-            # client tunnel does).
+-            bind_interface = next((t.interface for t in version.configuration.tunnels
+-                                   if t.role == 'client'), None)
+-            bind_address = next((address for address, name in fallback_binds
+-                                 if name == bind_interface), None)
+         updater = SourceUpdater(builtin_sources=selected_catalog_sources(
+             os.environ.get('VS_ROUTER_PRESET_SOURCE_KEYS', '')),
+             bind_address=bind_address, bind_interface=bind_interface,
+-            fallback_binds=fallback_binds)
++            fallback_binds=fallback_binds,
++            srs_validator=(srs_engine_validator(self.executor)
++                           if any(source.format == 'srs' for source in sources) else None))
+         activated = {}
+         for record in updater.status():
+-            if record.get('status') == 'ok':
++            if record.get('status') in ('ok', 'not_modified'):
+                 activated[record.get('name')] = (record.get('url'), record.get('format'))
+         for source in sources:
+             # An already activated set was validated when it was fetched. Refetching
+             # it on every apply turns a source outage into a minutes-long apply, so
+             # a set whose URL and format are unchanged is left to the scheduled
+             # updater; only a new or changed source is materialized here.
+-            active = active_rule_set_path(source.name)
++            kind = rule_set_kind(source.format)
++            active = active_rule_set_path(source.name, kind)
+             if active.is_file() and activated.get(source.name) == (source.url, source.format):
+                 continue
+             try:
+-                updater.update(name=source.name, url=source.url, kind='rule_set',
++                updater.update(name=source.name, url=source.url, kind=kind,
+                                format=source.format, authorized=True,
+                                max_bytes=source.max_bytes,
+                                max_records=source.max_records,
+-                               via_tunnels=source.tunnel_fallback)
++                               via_tunnels=getattr(source, 'tunnel_fallback', False))
+             except (DownloadError, RuleSetError) as exc:
+                 # A temporary source outage must not block an otherwise valid
+                 # configuration apply. Keep using the last atomically activated
+diff --git a/backend/src/vs_router/agent/downloader.py b/backend/src/vs_router/agent/downloader.py
+index 6ab77e3..00ab91f 100644
+--- a/backend/src/vs_router/agent/downloader.py
++++ b/backend/src/vs_router/agent/downloader.py
+@@ -70,8 +70,8 @@ from .apply import ApplyError, LocalFileSystem
+ from . import bootstrap_dns
+ from .rulesets import (DEFAULT_MAX_RECORDS, RuleSetError, SourceProfile,
+                        include_targets, materialize_ruleset, validate_ruleset,
+-                       without_includes)
+-from ..ruleset_paths import SOURCES_DIR, active_rule_set_path
++                       validate_srs, without_includes)
++from ..ruleset_paths import SOURCES_DIR, active_rule_set_path, rule_set_kind
+ from .source_schedule import SourceSchedule, is_due, next_run, state_from_history
+ 
+ # ---------------------------------------------------------------------------
+@@ -285,6 +285,10 @@ class SourceSpec:
+     etag: str | None = None
+     last_modified: str | None = None
+     max_records: int = DEFAULT_MAX_RECORDS
++    #: Binary (byte-exact) payload, e.g. a ``.srs`` rule-set. Never decoded as
++    #: text, never normalized; the transport's validated bytes are what gets
++    #: stored and handed to the engine.
++    binary: bool = False
+ 
+ 
+ @dataclass(frozen=True)
+@@ -298,6 +302,9 @@ class FetchResult:
+     not_modified: bool = False
+     etag: str | None = None
+     last_modified: str | None = None
++    #: Exact response bytes. Text consumers keep using ``content``; a binary
++    #: promotion uses this field so no byte is lost to a UTF-8 round trip.
++    raw: bytes = b""
+ 
+ 
+ @dataclass(frozen=True)
+@@ -454,15 +461,23 @@ def fetch(spec: SourceSpec, *, transport: Transport, resolver: Callable[[str], l
+             raise DownloadError('download.http_error', str(response.status))
+         if len(response.body) > spec.max_bytes:
+             raise DownloadError('download.size_exceeded')
++        etag = _header_value(headers.get('etag'))
++        last_modified = _header_value(headers.get('last-modified'))
++        if spec.binary:
++            # Byte-exact path: do not UTF-8 decode or normalize a binary set.
++            # The SSRF/redirect/size checks above are identical to the text path.
++            return FetchResult(url=url, content='', raw=response.body,
++                               sha256=hashlib.sha256(response.body).hexdigest(),
++                               size=len(response.body),
++                               etag=etag, last_modified=last_modified)
+         try:
+             text = response.body.decode('utf-8')
+         except UnicodeDecodeError as exc:
+             raise DownloadError('download.decode_failed', str(exc)) from exc
+-        return FetchResult(url=url, content=text,
++        return FetchResult(url=url, content=text, raw=response.body,
+                            sha256=hashlib.sha256(response.body).hexdigest(),
+                            size=len(response.body),
+-                           etag=_header_value(headers.get('etag')),
+-                           last_modified=_header_value(headers.get('last-modified')))
++                           etag=etag, last_modified=last_modified)
+     raise DownloadError('download.too_many_redirects')
+ 
+ 
+@@ -625,8 +640,23 @@ class SourceStore:
+         except FileNotFoundError:
+             return None
+ 
+-    def read_active(self, name: str, kind: str) -> str | None:
+-        return self._read_or_none(self.active_path(name, kind))
++    def _write(self, path: Path, data: str | bytes, *, binary: bool) -> None:
++        """Write text or byte-exact data through the injected filesystem."""
++        writer = getattr(self.fs, 'write_bytes', None) if binary else None
++        if writer is not None:
++            writer(path, data)
++        else:
++            self.fs.write(path, data)
++
++    def _read(self, path: Path, *, binary: bool):
++        reader = getattr(self.fs, 'read_bytes', None) if binary else None
++        return reader(path) if reader is not None else self.fs.read(path)
++
++    def read_active(self, name: str, kind: str, *, binary: bool = False):
++        try:
++            return self._read(self.active_path(name, kind), binary=binary)
++        except FileNotFoundError:
++            return None
+ 
+     # -- history ------------------------------------------------------------
+     def read_history(self) -> list[dict]:
+@@ -695,24 +725,28 @@ class SourceStore:
+         self.fs.write(self.validators_path(), json.dumps(data))
+ 
+     # -- activation ---------------------------------------------------------
+-    def activate(self, spec: SourceSpec, *, content: str, sha256: str, size: int,
+-                 url: str, detected: str) -> Path:
++    def activate(self, spec: SourceSpec, *, content: str | bytes, sha256: str,
++                 size: int, url: str, detected: str, binary: bool = False) -> Path:
+         """Stage a version, then atomically replace the active file.
+ 
+         On any write failure the previous active file is restored (or removed if
+         there was none), so a failed activation never leaves a half-written set
+         in place. The version and history files are written before the move.
++        ``binary=True`` keeps the payload byte-exact end to end.
+         """
+         active = self.active_path(spec.name, spec.kind)
+-        previous = self._read_or_none(active)
++        try:
++            previous = self._read(active, binary=binary)
++        except FileNotFoundError:
++            previous = None
+         staging = self.staging_path(spec.name)
+         try:
+-            self.fs.write(self.version_path(spec.name, sha256), content)
+-            self.fs.write(staging, content)
++            self._write(self.version_path(spec.name, sha256), content, binary=binary)
++            self._write(staging, content, binary=binary)
+             self.fs.atomic_move(staging, active)
+         except Exception:
+             if previous is not None:
+-                self.fs.write(active, previous)
++                self._write(active, previous, binary=binary)
+             else:
+                 self.fs.remove(active)
+             raise
+@@ -730,11 +764,15 @@ def candidate_config(spec: SourceSpec, detected: str, result: FetchResult) -> di
+     validator (e.g. a pinned ``sing-box check``) can confirm that a config
+     referencing the new set still assembles before activation.
+     """
++    # A binary payload must be probed as a local ``binary`` set (the engine
++    # cannot "check" a URL here); a JSON source materializes as ``source``.
++    rendered_format = 'binary' if spec.binary else (
++        'source' if detected == 'json' else detected)
+     return {
+         'outbounds': [{'type': 'direct', 'tag': 'direct'}],
+         'route': {
+             'rule_set': [{
+-                'tag': spec.name, 'format': detected, 'url': result.url,
++                'tag': spec.name, 'format': rendered_format, 'url': result.url,
+                 'size': result.size, 'sha256': result.sha256,
+             }],
+         },
+@@ -749,6 +787,7 @@ class SourceUpdater:
+                  bootstrap_resolver: Callable[[str], list[str]] | None = None,
+                  builtin_sources: dict[str, BuiltinSource] | None = None,
+                  config_validator: Callable[[dict], object] | None = None,
++                 srs_validator: Callable[[bytes, SourceSpec], object] | None = None,
+                  allow_plaintext: bool = False, clock: Callable[[], float] = time.time,
+                  bind_address: str | None = None,
+                  bind_interface: str | None = None,
+@@ -775,6 +814,10 @@ class SourceUpdater:
+                                    else bootstrap_dns.resolve if resolver is None else None)
+         self.builtin_sources = BUILTIN_SOURCES if builtin_sources is None else builtin_sources
+         self.config_validator = config_validator
++        # Optional engine-level gate for downloaded SRS bytes. The caller (apply)
++        # injects a pinned ``sing-box check`` probe; the magic/size gate in
++        # ``rulesets.validate_srs`` always runs regardless.
++        self.srs_validator = srs_validator
+         self.allow_plaintext = allow_plaintext
+ 
+     # -- source path selection ----------------------------------------------
+@@ -855,28 +898,48 @@ class SourceUpdater:
+                    last_modified: str | None = None) -> SourceSpec:
+         """Resolve authorization and allowlist for a request, before any I/O."""
+         _, host, _ = _split(url)
++        # The active file kind follows the declared format: a binary SRS set
++        # needs a byte-exact ``.srs`` path, not a textual ``.rule_set`` path.
++        # Callers (including the typed RPC, whose ``kind`` is fixed) may keep
++        # saying ``rule_set``; the format decides where the file lands.
++        format_kind = rule_set_kind(format)
++        if kind == 'rule_set' and format_kind != 'rule_set':
++            kind = format_kind
+         entry = self.builtin_sources.get(name)
+         if entry is not None:
+             if url != entry.url:
+                 raise DownloadError('download.builtin_url_mismatch')
+-            return SourceSpec(name=name, url=url, kind=entry.kind or kind,
+-                              format=entry.format or format, max_bytes=max_bytes,
++            # An explicit declaration wins over the catalog default: a
++            # preset advertises ``auto`` even for a ``.srs`` URL.
++            effective = format if format != "auto" else (entry.format or "auto")
++            effective_kind = rule_set_kind(effective)
++            resolved_kind = (effective_kind if effective_kind != 'rule_set'
++                             else (entry.kind or kind))
++            return SourceSpec(name=name, url=url, kind=resolved_kind,
++                              format=effective, max_bytes=max_bytes,
+                               timeout=timeout, builtin=True,
+                               allowed_hosts=entry.hosts, authorized=True,
+                               etag=etag, last_modified=last_modified,
+-                              max_records=max_records)
++                              max_records=max_records, binary=(effective == 'srs'))
+         if not authorized:
+             raise DownloadError('download.user_authorization_required')
+         return SourceSpec(name=name, url=url, kind=kind, format=format,
+                           max_bytes=max_bytes, timeout=timeout, builtin=False,
+                           allowed_hosts=frozenset({host}), authorized=True,
+                           etag=etag, last_modified=last_modified,
+-                          max_records=max_records)
++                          max_records=max_records, binary=(format == 'srs'))
+ 
+     # -- v2fly include expansion -------------------------------------------
+     def _expand_includes(self, content: str, url: str, spec: SourceSpec, *,
+-                         depth: int = 0, seen: set[str] | None = None) -> str:
+-        """Replace ``include:name`` lines with the body fetched from the same dir."""
++                         via_tunnels: bool = False, depth: int = 0,
++                         seen: set[str] | None = None) -> str:
++        """Replace ``include:name`` lines with the body fetched from the same dir.
++
++        Children use the same opt-in path selection as their parent: a source
++        fetched through a client tunnel must not lose its includes when the
++        direct uplink is dead. The parent's remembered path is reused, so an
++        include chain stays on one bind instead of re-probing each hop.
++        """
+         names = include_targets(content)
+         if not names:
+             return content
+@@ -893,12 +956,12 @@ class SourceUpdater:
+                 name=name, url=include_url, kind=spec.kind, format=spec.format,
+                 authorized=True, max_bytes=spec.max_bytes,
+                 max_records=spec.max_records, timeout=spec.timeout)
+-            result = fetch(include_spec, transport=self.transport, resolver=self.resolver,
+-                           bootstrap_resolver=self.bootstrap_resolver,
+-                           allow_plaintext=self.allow_plaintext)
++            result, _ = self._fetch_any(include_spec, spec.name,
++                                        via_tunnels=via_tunnels)
+             if result.not_modified:
+                 continue
+             parts.append(self._expand_includes(result.content, result.url, include_spec,
++                                               via_tunnels=via_tunnels,
+                                                depth=depth + 1, seen=seen))
+         return "\n".join(parts)
+ 
+@@ -918,7 +981,12 @@ class SourceUpdater:
+         spec = self.build_spec(name=name, url=url, kind=kind, format=format,
+                                authorized=authorized, max_bytes=max_bytes,
+                                max_records=max_records, timeout=timeout)
++        binary = spec.binary
+         materialized_source = spec.format in ("text-domain", "text-cidr", "geosite", "geoip")
++        # Apply compares (url, format) with the history to decide whether an
++        # activated set still matches the declaration; record it for every
++        # format that produces a durable active file.
++        durable_source = materialized_source or binary or spec.format == "json"
+         validator_version = MATERIALIZER_VERSION if materialized_source else None
+         etag, last_modified = self.store.latest_validators(
+             name, spec.url, version=validator_version)
+@@ -939,15 +1007,37 @@ class SourceUpdater:
+                 # (url, format) with the history to decide whether the active
+                 # set still matches the declaration.
+                 return self.store.record(spec, status='not_modified', url=result.url,
+-                                         format=(spec.format if materialized_source else None),
++                                         format=(spec.format if durable_source else None),
+                                          via=via)
+-            if spec.format in ("text-domain", "text-cidr", "geosite", "geoip"):
++            if binary:
++                # Byte-exact SRS promotion: validate the magic/size, optionally
++                # run the injected engine check, then atomically activate the
++                # *original bytes*. Nothing is promoted on any failure.
++                payload = result.raw
++                profile = SourceProfile(name=spec.name, format='srs', url=spec.url,
++                                        max_records=spec.max_records,
++                                        max_bytes=spec.max_bytes)
++                info = validate_srs(payload, profile)
++                if self.srs_validator is not None:
++                    try:
++                        self.srs_validator(payload, spec)
++                    except DownloadError:
++                        raise
++                    except Exception as exc:
++                        raise DownloadError('download.srs_engine_invalid', str(exc)) from exc
++                content = payload
++                sha256 = info.sha256
++                size = info.size
++                detected = 'srs'
++                recorded_format = 'srs'
++            elif spec.format in ("text-domain", "text-cidr", "geosite", "geoip"):
+                 profile = SourceProfile(name=spec.name, format=spec.format,  # type: ignore[arg-type]
+                                         url=spec.url, max_records=spec.max_records,
+                                         max_bytes=spec.max_bytes)
+                 content = result.content
+                 if spec.format in ("text-domain", "geosite"):
+-                    content = self._expand_includes(content, result.url, spec)
++                    content = self._expand_includes(content, result.url, spec,
++                                                    via_tunnels=via_tunnels)
+                 materialized = materialize_ruleset(content, profile)
+                 payload = materialized.encode("utf-8")
+                 detected = "source"
+@@ -955,6 +1045,21 @@ class SourceUpdater:
+                 sha256 = hashlib.sha256(payload).hexdigest()
+                 size = len(payload)
+                 recorded_format = spec.format
++            elif spec.format == "json":
++                # A declared JSON source is a sing-box rule-set document, not
++                # arbitrary JSON. Reject a shape the engine could not load.
++                profile = SourceProfile(name=spec.name, format='json', url=spec.url,
++                                        max_records=spec.max_records,
++                                        max_bytes=spec.max_bytes)
++                validate_ruleset(result.content, profile)
++                document = json.loads(result.content)
++                if not isinstance(document, dict) or 'version' not in document:
++                    raise RuleSetError('ruleset.format_mismatch', 'missing rule-set version')
++                content = result.content
++                sha256 = result.sha256
++                size = result.size
++                detected = 'source'
++                recorded_format = 'json'
+             else:
+                 detected = validate_content(result.content, spec.format)
+                 content = result.content
+@@ -969,7 +1074,8 @@ class SourceUpdater:
+                 except Exception as exc:
+                     raise DownloadError('download.config_invalid', str(exc)) from exc
+             self.store.activate(spec, content=content, sha256=sha256,
+-                                size=size, url=result.url, detected=detected)
++                                size=size, url=result.url, detected=detected,
++                                binary=binary)
+             self.store.save_validators(name, url=spec.url, etag=result.etag,
+                                        last_modified=result.last_modified,
+                                        version=validator_version)
+@@ -996,6 +1102,7 @@ class SourceUpdater:
+                       format: str = 'auto', authorized: bool = False,
+                       schedule: SourceSchedule, now: float,
+                       max_bytes: int = DEFAULT_MAX_BYTES,
++                      max_records: int = DEFAULT_MAX_RECORDS,
+                       timeout: float = DEFAULT_TIMEOUT,
+                       via_tunnels: bool = False,
+                       rng=None) -> dict:
+@@ -1016,7 +1123,8 @@ class SourceUpdater:
+         try:
+             record = self.update(name=name, url=url, kind=kind, format=format,
+                                  authorized=authorized, max_bytes=max_bytes,
+-                                 timeout=timeout, via_tunnels=via_tunnels)
++                                 max_records=max_records, timeout=timeout,
++                                 via_tunnels=via_tunnels)
+         except DownloadError as exc:
+             after = state_from_history(self.store.read_history(), name)
+             return {"ran": True, "status": "failed", "record": None,
+diff --git a/backend/src/vs_router/agent/rulesets.py b/backend/src/vs_router/agent/rulesets.py
+index 1a824f7..17d4fb4 100644
+--- a/backend/src/vs_router/agent/rulesets.py
++++ b/backend/src/vs_router/agent/rulesets.py
+@@ -239,6 +239,26 @@ def _check_srs(content: bytes) -> RuleSetInfo:
+                        records=0, activatable=False, warnings=warnings)
+ 
+ 
++def validate_srs(content: bytes, profile: SourceProfile) -> RuleSetInfo:
++    """Strict SRS check applied before a downloaded payload is promoted.
++
++    :func:`validate_ruleset` deliberately reports ``.srs`` as recognized but
++    not activatable (that pure module has no pinned compiler). Promotion is a
++    different decision: a payload declared as ``srs`` must carry the sing-box
++    magic and respect the size cap, or it must never replace a working set.
++    The caller may layer an engine-level check on top of this guard.
++    """
++    if profile.format != "srs":
++        raise RuleSetError("ruleset.format_mismatch", "not an srs profile")
++    if len(content) > profile.max_bytes:
++        raise RuleSetError("ruleset.too_large", f"{len(content)} > {profile.max_bytes}")
++    if content[:len(SRS_MAGIC)] != SRS_MAGIC:
++        raise RuleSetError("ruleset.srs_magic_missing")
++    return RuleSetInfo(name=profile.name, format="srs",
++                       sha256=hashlib.sha256(content).hexdigest(),
++                       size=len(content), records=0, activatable=True)
++
++
+ # ---------------------------------------------------------------------------
+ # Entry point
+ # ---------------------------------------------------------------------------
+diff --git a/backend/src/vs_router/generators/singbox.py b/backend/src/vs_router/generators/singbox.py
+index 6df9c05..3049b30 100644
+--- a/backend/src/vs_router/generators/singbox.py
++++ b/backend/src/vs_router/generators/singbox.py
+@@ -15,10 +15,10 @@ from ipaddress import ip_address
+ from typing import Any, Callable
+ 
+ from vs_router.schema import Configuration, ConfigurationVersion, ProxyOutbound
+-from vs_router.ruleset_paths import active_rule_set_path
++from vs_router.ruleset_paths import active_rule_set_path, rule_set_kind
+ from vs_router.validators import (
+-    derive_dns_detours, routing_exit_tag, routing_referenced_tags,
+-    routing_subject_interface_cidrs, validate_routing,
++    derive_dns_detours, referenced_rule_sets, routing_exit_tag,
++    routing_referenced_tags, routing_subject_interface_cidrs, validate_routing,
+ )
+ 
+ from . import marks
+@@ -568,47 +568,32 @@ def generate_singbox(version: ConfigurationVersion,
+     # engine rejects the config. Formats the engine cannot consume natively
+     # (text lists, raw geosite/geoip) are a render-time failure, not a
+     # silently dead matcher.
+-    referenced_sets = {name for rule in configuration.routing_rules for name in rule.rule_sets}
+-    group_members = {group.name: group.sources for group in configuration.rule_groups}
+-    referenced_sets |= {source for rule in configuration.routing_rules
+-                        for name in rule.rule_groups for source in group_members[name]}
+-    referenced_sets |= {name for rule in configuration.tproxy.rules
+-                        for part in (rule, *rule.logical_rules) for name in part.rule_sets}
+-    referenced_sets |= {name for rule in configuration.tproxy.dns.rules for name in rule.rule_sets}
++    referenced_sets = referenced_rule_sets(configuration)
+     declared = {source.name: source for source in configuration.rule_sets}
+     if SUBSCRIBER_PEERS_RULE_SET_TAG in declared:
+         # This tag identifies a generator-owned local file; accepting a user
+         # declaration with the same tag would redirect fail-closed matching.
+         raise ValueError("routing.ruleset_tag_reserved")
+-    # Remote rule-set URLs must be reachable while the engine starts: a single
+-    # unreachable set aborts startup and takes the whole capture contour down.
+-    # On a router the management uplink may not reach the rule-set CDN while a
+-    # declared client tunnel does, so pin downloads to that outbound when it is
+-    # actually present in this rendering.
+-    outbound_tags = {outbound["tag"] for outbound in outbounds}
+-    download_detour = next((tag for tunnel in configuration.tunnels
+-                            if tunnel.role == "client" and tunnel.interface
+-                            if (tag := f"routing-tunnel:{tunnel.name}") in outbound_tags), None)
++    # Every referenced set is materialized locally by the agent before the
++    # engine starts. A remote URL makes rule-set reachability an engine startup
++    # dependency: one unreachable CDN aborts the whole capture contour, and the
++    # engine's own retry is not a policy-aware failover. The secure updater owns
++    # the fetch (SSRF guards, conditional HTTP, atomic last-good activation and
++    # per-source tunnel fallback); the engine only reads the durable file.
+     rule_set_entries = []
+     for name in sorted(referenced_sets):
+         source = declared.get(name)
+         if source is None:
+             raise ValueError("routing.ruleset_unavailable")
++        path = str(active_rule_set_path(name, rule_set_kind(source.format)))
+         if source.format == "srs":
+-            entry = {"type": "remote", "tag": name,
+-                     "format": "binary", "url": source.url}
+-            if download_detour is not None:
+-                entry["download_detour"] = download_detour
+-        elif source.format in ("text-domain", "text-cidr", "geosite", "geoip"):
+-            # The agent materializes these into a sing-box source rule-set at
+-            # a stable path before this configuration is installed.
+-            entry = {"type": "local", "tag": name, "format": "source",
+-                     "path": str(active_rule_set_path(name))}
+-        elif source.format == "json":
+-            entry = {"type": "remote", "tag": name,
+-                     "format": "source", "url": source.url}
+-            if download_detour is not None:
+-                entry["download_detour"] = download_detour
++            # Byte-exact binary set, fetched and validated before promotion.
++            entry = {"type": "local", "tag": name,
++                     "format": "binary", "path": path}
++        elif source.format in ("text-domain", "text-cidr", "geosite", "geoip", "json"):
++            # Text sources are validated/materialized into a sing-box source
++            # rule-set at the same stable path before install.
++            entry = {"type": "local", "tag": name, "format": "source", "path": path}
+         else:
+             raise ValueError(f"routing.ruleset_format: {source.format}")
+         rule_set_entries.append(entry)
+diff --git a/backend/src/vs_router/ruleset_paths.py b/backend/src/vs_router/ruleset_paths.py
+index 06beea6..c55275e 100644
+--- a/backend/src/vs_router/ruleset_paths.py
++++ b/backend/src/vs_router/ruleset_paths.py
+@@ -7,3 +7,18 @@ SOURCES_DIR = Path("/var/lib/vs-router/sources")
+ def active_rule_set_path(name: str, kind: str = "rule_set") -> Path:
+     """Path of the atomically activated rule-set file used by sing-box."""
+     return SOURCES_DIR / "active" / f"{name}.{kind}"
++
++
++#: Binary sing-box rule-sets are stored byte-exact under a distinct kind.
++BINARY_RULE_SET_KIND = "srs"
++
++
++def rule_set_kind(format: str) -> str:
++    """Store/active-file kind for a declared source format.
++
++    Binary ``.srs`` payloads are kept byte-exact under ``srs`` so the engine can
++    load them as a local ``binary`` rule-set. Every textual format (including a
++    JSON rule-set document) is validated into a sing-box ``source`` document
++    under ``rule_set``.
++    """
++    return BINARY_RULE_SET_KIND if format == "srs" else "rule_set"
+diff --git a/backend/src/vs_router/validators.py b/backend/src/vs_router/validators.py
+index f39ba14..64d2b0d 100644
+--- a/backend/src/vs_router/validators.py
++++ b/backend/src/vs_router/validators.py
+@@ -494,6 +494,26 @@ def routing_exit_tag(target):
+     return None
+ 
+ 
++def referenced_rule_sets(c):
++    """Every rule-set tag the engine will actually match, in stable form.
++
++    A declared source that nothing references is not part of the rendered
++    policy: apply must not fetch it (80 declarations may share one host, most
++    unused), and the generator must not declare it. All reference surfaces are
++    included: product rules (direct tags and expanded ``rule_groups``), legacy
++    TProxy rules including their ``logical_rules`` parts, and DNS rules.
++    Validation still rejects dangling tags before generation.
++    """
++    names = {name for rule in c.routing_rules for name in rule.rule_sets}
++    groups = {group.name: group.sources for group in c.rule_groups}
++    names |= {source for rule in c.routing_rules
++              for group in rule.rule_groups for source in groups[group]}
++    names |= {name for rule in c.tproxy.rules
++              for part in (rule, *rule.logical_rules) for name in part.rule_sets}
++    names |= {name for rule in c.tproxy.dns.rules for name in rule.rule_sets}
++    return names
++
++
+ def routing_referenced_tags(c):
+     """Resolve product proxy/group exits, including every transitive group member.
+ 
