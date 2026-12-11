@@ -17,6 +17,7 @@ function setup(options?: {
   role?: Role;
   rulesets?: RuleSetStatus[];
   updateFails?: boolean;
+  updatePending?: boolean;
   preview?: unknown;
   refresh?: unknown;
   sources?: Configuration["rule_sets"];
@@ -56,6 +57,7 @@ function setup(options?: {
       return Promise.resolve(new Response(JSON.stringify(
         options?.catalog ?? { categories: [], services: [] })));
     if (path === "/api/rulesets/update") {
+      if (options?.updatePending) return new Promise<Response>(() => {});
       if (options?.updateFails)
         return Promise.resolve(
           new Response(
@@ -454,10 +456,8 @@ it("shows empty-state prompts for every proxy collection and the rule-set list",
   await user.click(screen.getByRole("tab", { name: "Подписки" }));
   expect(screen.getByText("Нет подписок")).toBeVisible();
   await openTab(user, "Источники списков");
-  expect(screen.getByText("Rule-set не подключены")).toBeVisible();
-  // Two tables now: declared sources and the agent's status history.
-  expect(screen.getByText("Источники не объявлены")).toBeVisible();
-  expect(screen.getAllByRole("table")).toHaveLength(2);
+  expect(screen.getByText("Источники списков не настроены")).toBeVisible();
+  expect(screen.getAllByRole("table")).toHaveLength(1);
 });
 
 it("surfaces a rejected draft and retains the local outbound for retry", async () => {
@@ -580,9 +580,9 @@ it("lists rule-set sources with status/stale and refreshes via the typed RPC", a
 
   expect(await screen.findByText("geo")).toBeVisible();
   expect(screen.getByText("ок")).toBeVisible();
-  expect(screen.getByText("не устарел по данным агента")).toBeVisible();
   expect(screen.getAllByText(/01\.01\.1970/)).toHaveLength(2);
-  expect(screen.getByText(/Ручное обновление — действие агента, не сохранение черновика/)).toBeVisible();
+  expect(screen.getByText(/Обновление доступно только для сетевых источников/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Обновить geo" })).toBeEnabled();
 
   await user.click(screen.getByRole("button", { name: "Обновить geo" }));
   await waitFor(() => {
@@ -592,6 +592,8 @@ it("lists rule-set sources with status/stale and refreshes via the typed RPC", a
       name: "geo",
       authorized: true,
       format: "geosite",
+      url: GEO.url,
+      via_tunnels: false,
     });
   });
 });
@@ -618,7 +620,9 @@ it("toggles the tunnel fallback next to a declared source and saves the draft", 
   await screen.findByRole("tab", { name: "Прокси-выходы" });
   await openTab(user, "Источники списков");
 
-  await user.click(await screen.findByRole("checkbox", { name: /через туннель/ }));
+  await user.click(await screen.findByRole("button", { name: "Изменить" }));
+  await user.click(await screen.findByRole("switch", { name: /через туннель/i }));
+  await user.click(screen.getByRole("button", { name: "Сохранить" }));
   await waitFor(() => expect(fetch.mock.calls.some(([path, init]) =>
     path === "/api/draft" && (init as RequestInit)?.method === "PUT")).toBe(true));
   const call = fetch.mock.calls.find(([path, init]) =>
@@ -627,13 +631,14 @@ it("toggles the tunnel fallback next to a declared source and saves the draft", 
   expect(body.rule_sets[0]).toMatchObject({ name: "tg-cidr", tunnel_fallback: true });
 });
 
-it("hides the agent refresh button for binary srs sources", async () => {
+it("offers manual refresh for binary srs sources", async () => {
   setup({ rulesets: [{ ...GEO, name: "geosite-grok", format: "srs" }] });
   const user = userEvent.setup();
   await screen.findByRole("tab", { name: "Прокси-выходы" });
   await openTab(user, "Источники списков");
   expect(await screen.findByText("geosite-grok")).toBeVisible();
-  expect(screen.queryByRole("button", { name: "Обновить geosite-grok" })).not.toBeInTheDocument();
+  // The agent now keeps a validated local copy of .srs, so refresh is available.
+  expect(screen.getByRole("button", { name: "Обновить geosite-grok" })).toBeEnabled();
 });
 
 it("shows a stale rule-set source with an honest status badge", async () => {
@@ -660,6 +665,152 @@ it("keeps the rule-set list read-only for an operator", async () => {
   await openTab(user, "Источники списков");
   expect(await screen.findByText("geo")).toBeVisible();
   expect(screen.queryByRole("button", { name: "Обновить geo" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Изменить" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Добавить источник" })).toBeDisabled();
+});
+
+const LOCAL_SOURCE = {
+  name: "mixed", label: "Смешанный список", format: "local" as const, url: "",
+  entries: [{ type: "domain" as const, value: "ads.example.org" }],
+  max_records: 200_000, max_bytes: 5_000_000,
+};
+const localStatus = {
+  ...GEO, name: "mixed", label: "Смешанный список", format: "local",
+  status: "local" as const, updatable: false, stale: false, url: "",
+  last_attempt: null, last_success: null, entries: LOCAL_SOURCE.entries,
+};
+
+it("renders one merged table with statuses, local rows and per-row refresh busy state", async () => {
+  setup({ updatePending: true, rulesets: [
+    { ...GEO, label: "Геоданные" },
+    { ...GEO, name: "tg", format: "text-cidr", status: "failed" },
+    localStatus,
+  ] });
+  const user = userEvent.setup();
+  await screen.findByRole("tab", { name: "Прокси-выходы" });
+  await openTab(user, "Источники списков");
+
+  expect(screen.getAllByRole("table")).toHaveLength(1);
+  expect(await screen.findByText("Геоданные · geo")).toBeVisible();
+  expect(screen.getByText("ошибка")).toBeVisible();
+  expect(screen.getAllByText("локальный")).toHaveLength(2); // type column + status badge
+  expect(screen.queryByRole("button", { name: "Обновить mixed" })).not.toBeInTheDocument();
+
+  const geoRefresh = screen.getByRole("button", { name: "Обновить geo" });
+  const otherRefresh = screen.getByRole("button", { name: "Обновить tg" });
+  expect(geoRefresh).toBeEnabled();
+  await user.click(geoRefresh);
+  await waitFor(() => expect(geoRefresh).toBeDisabled());
+  expect(otherRefresh).toBeEnabled();
+});
+
+it("hides refresh when the agent marks a row non-updatable", async () => {
+  setup({ rulesets: [{ ...GEO, updatable: false }] });
+  const user = userEvent.setup();
+  await screen.findByRole("tab", { name: "Прокси-выходы" });
+  await openTab(user, "Источники списков");
+  expect(await screen.findByText("geo")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Обновить geo" })).not.toBeInTheDocument();
+});
+
+it("sends the whole row when refreshing a rule-set source", async () => {
+  const row = { ...GEO, max_bytes: 1_234_567, max_records: 42, tunnel_fallback: true };
+  const fetch = setup({ rulesets: [row] });
+  const user = userEvent.setup();
+  await screen.findByRole("tab", { name: "Прокси-выходы" });
+  await openTab(user, "Источники списков");
+  await user.click(await screen.findByRole("button", { name: "Обновить geo" }));
+  await waitFor(() => {
+    const call = fetch.mock.calls.find(([path]) => path === "/api/rulesets/update");
+    expect(call).toBeTruthy();
+    expect(JSON.parse(String((call![1] as RequestInit).body))).toMatchObject({
+      name: row.name, url: row.url, format: row.format, authorized: true,
+      max_bytes: row.max_bytes, max_records: row.max_records, via_tunnels: true,
+    });
+  });
+});
+
+it("hides the URL field and catalog for a local source", async () => {
+  setup({ sources: [LOCAL_SOURCE], rulesets: [localStatus] });
+  const user = userEvent.setup();
+  await screen.findByRole("tab", { name: "Прокси-выходы" });
+  await openTab(user, "Источники списков");
+  await user.click(await screen.findByRole("button", { name: "Изменить" }));
+
+  expect(await screen.findByText("Записи списка")).toBeVisible();
+  expect(screen.queryByLabelText("Адрес (https)")).not.toBeInTheDocument();
+  expect(screen.queryByText("Из каталога")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Значение записи 1")).toHaveValue("ads.example.org");
+  expect(screen.getByText(/Локальный список не скачивается/)).toBeVisible();
+});
+
+it("keeps an explicitly chosen entry type while the value keeps changing", async () => {
+  setup();
+  const user = userEvent.setup();
+  await screen.findByRole("tab", { name: "Прокси-выходы" });
+  await openTab(user, "Источники списков");
+  await user.click(screen.getByRole("button", { name: "Добавить источник" }));
+  await user.type(screen.getByLabelText("Имя источника"), "mixed");
+  await user.selectOptions(screen.getByLabelText("Формат"), "local");
+  await user.click(screen.getByRole("button", { name: "Добавить запись" }));
+
+  const value = screen.getByLabelText("Значение записи 1");
+  const type = screen.getByLabelText("Тип записи 1");
+  await user.type(value, "example.org");
+  expect(type).toHaveValue("domain"); // a blank row follows the suggestion
+  await user.selectOptions(type, "domain_suffix"); // explicit choice wins from now on
+  await user.clear(value);
+  await user.type(value, "1.2.3.4");
+  expect(type).toHaveValue("domain_suffix");
+  expect(screen.getByText(/Укажите домен/)).toBeVisible();
+  expect(saveButton()).toBeDisabled();
+});
+
+it("explains how to write a regex entry and reminds it under the row", async () => {
+  const withRegex = {
+    ...LOCAL_SOURCE,
+    entries: [{ type: "regex" as const, value: "^ads?\\..*\\.example$" }],
+  };
+  setup({ sources: [withRegex], rulesets: [{ ...localStatus, entries: withRegex.entries }] });
+  const user = userEvent.setup();
+  await screen.findByRole("tab", { name: "Прокси-выходы" });
+  await openTab(user, "Источники списков");
+  await user.click(await screen.findByRole("button", { name: "Изменить" }));
+
+  // The row hints at the syntax instead of guessing a type it already has.
+  expect(await screen.findByText(/синтаксисе RE2, например/)).toBeVisible();
+
+  await user.click(screen.getByRole("button", { name: "Справка по регулярным выражениям" }));
+  expect(await screen.findByText(/Шаблон проверяется по имени домена/)).toBeVisible();
+  expect(screen.getByText(/Не поддерживаются lookahead и lookbehind/)).toBeVisible();
+  expect(screen.getByText(/tracker7, tracker12/)).toBeVisible();
+  expect(screen.getByText(/шаблон нужен только когда без него не обойтись/)).toBeVisible();
+});
+
+it("blocks saving a local source with invalid entries and saves a valid one", async () => {
+  const invalid = { ...LOCAL_SOURCE, entries: [{ type: "domain" as const, value: "not a domain" }] };
+  const fetch = setup({ sources: [invalid], rulesets: [{ ...localStatus, entries: invalid.entries }] });
+  const user = userEvent.setup();
+  await screen.findByRole("tab", { name: "Прокси-выходы" });
+  await openTab(user, "Источники списков");
+  await user.click(await screen.findByRole("button", { name: "Изменить" }));
+
+  expect(await screen.findByText("Некорректное доменное имя")).toBeVisible();
+  expect(saveButton()).toBeDisabled();
+
+  const value = screen.getByLabelText("Значение записи 1");
+  await user.clear(value);
+  await user.type(value, "ads.example.org");
+  expect(saveButton()).toBeEnabled();
+  await user.click(saveButton());
+  await waitFor(() => expect(fetch.mock.calls.some(([path, init]) =>
+    path === "/api/draft" && (init as RequestInit)?.method === "PUT")).toBe(true));
+  const call = fetch.mock.calls.find(([path, init]) =>
+    path === "/api/draft" && (init as RequestInit)?.method === "PUT");
+  expect(JSON.parse(String((call![1] as RequestInit).body)).rule_sets[0]).toMatchObject({
+    name: "mixed", format: "local", url: "",
+    entries: [{ type: "domain", value: "ads.example.org" }],
+  });
 });
 
 it("declares a rule-set source in the draft and never fetches it from the panel", async () => {

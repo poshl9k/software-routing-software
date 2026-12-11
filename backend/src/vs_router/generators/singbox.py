@@ -14,6 +14,7 @@ injects decrypted credentials only when staging the apply artifact.
 from ipaddress import ip_address
 from typing import Any, Callable
 
+from vs_router.local_rules import render_local_rules
 from vs_router.schema import Configuration, ConfigurationVersion, ProxyOutbound
 from vs_router.ruleset_paths import active_rule_set_path, rule_set_kind
 from vs_router.validators import (
@@ -564,38 +565,48 @@ def generate_singbox(version: ConfigurationVersion,
     }
     # ADR-0031: the engine learns the sets from the same contract. Every tag
     # referenced by a matcher (product rules, legacy rules and their logical
-    # parts, DNS rules) must have a remote declaration here, or the pinned
-    # engine rejects the config. Formats the engine cannot consume natively
-    # (text lists, raw geosite/geoip) are a render-time failure, not a
-    # silently dead matcher.
+    # parts, DNS rules) must be declared here, or the pinned engine rejects the
+    # config. `local` sources are inline: their rows are part of this
+    # snapshot. Other formats are materialized into a durable local file by the
+    # agent before the engine starts. An engine-fetched URL is never emitted:
+    # one unreachable CDN must not abort the capture contour, and the engine's
+    # own retry is not a policy-aware failover.
     referenced_sets = referenced_rule_sets(configuration)
     declared = {source.name: source for source in configuration.rule_sets}
     if SUBSCRIBER_PEERS_RULE_SET_TAG in declared:
         # This tag identifies a generator-owned local file; accepting a user
         # declaration with the same tag would redirect fail-closed matching.
         raise ValueError("routing.ruleset_tag_reserved")
-    # Every referenced set is materialized locally by the agent before the
-    # engine starts. A remote URL makes rule-set reachability an engine startup
-    # dependency: one unreachable CDN aborts the whole capture contour, and the
-    # engine's own retry is not a policy-aware failover. The secure updater owns
-    # the fetch (SSRF guards, conditional HTTP, atomic last-good activation and
-    # per-source tunnel fallback); the engine only reads the durable file.
+    # Every referenced set is either inline (local rows, no file) or
+    # materialized locally by the agent before the engine starts. The secure
+    # updater owns the fetch of remote declarations (SSRF guards, conditional
+    # HTTP, atomic last-good activation and per-source tunnel fallback); the
+    # engine only reads the durable file.
     rule_set_entries = []
     for name in sorted(referenced_sets):
         source = declared.get(name)
         if source is None:
             raise ValueError("routing.ruleset_unavailable")
-        path = str(active_rule_set_path(name, rule_set_kind(source.format)))
-        if source.format == "srs":
-            # Byte-exact binary set, fetched and validated before promotion.
-            entry = {"type": "local", "tag": name,
-                     "format": "binary", "path": path}
-        elif source.format in ("text-domain", "text-cidr", "geosite", "geoip", "json"):
-            # Text sources are validated/materialized into a sing-box source
-            # rule-set at the same stable path before install.
-            entry = {"type": "local", "tag": name, "format": "source", "path": path}
+        if source.format == "local":
+            # Rows live in the version snapshot. No URL, no downloader state,
+            # no path on disk: switching versions (or rolling back) regenerates
+            # the exact inline rule-set that version carried.
+            rules = render_local_rules(source.entries)
+            if not rules:
+                raise ValueError(f"routing.ruleset_empty: {name}")
+            entry = {"type": "inline", "tag": name, "rules": rules}
         else:
-            raise ValueError(f"routing.ruleset_format: {source.format}")
+            path = str(active_rule_set_path(name, rule_set_kind(source.format)))
+            if source.format == "srs":
+                # Byte-exact binary set, fetched and validated before promotion.
+                entry = {"type": "local", "tag": name,
+                         "format": "binary", "path": path}
+            elif source.format in ("text-domain", "text-cidr", "geosite", "geoip", "json"):
+                # Text sources are validated/materialized into a sing-box source
+                # rule-set at the same stable path before install.
+                entry = {"type": "local", "tag": name, "format": "source", "path": path}
+            else:
+                raise ValueError(f"routing.ruleset_format: {source.format}")
         rule_set_entries.append(entry)
     if configuration.routing_rules:
         rule_set_entries.append({

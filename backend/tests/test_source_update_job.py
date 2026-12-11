@@ -45,3 +45,33 @@ def test_no_due_source_is_noop():
     client = FakeClient(history=[{'name': 'recent', 'at': 900.0, 'status': 'ok'}])
     assert run(client, SourceSchedule(), [source('recent')], now=1000.0) == 0
     assert all(method != 'update_source' for method, _ in client.calls)
+
+
+def test_confirmed_sources_uses_the_snapshot_of_a_real_db_row():
+    """The ORM column is a JSON-backed document; read it through snapshot()."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from vs_router.db import Base, ConfigurationRow
+    from vs_router.schema import Configuration, RuleSetSource, TProxyUpdateSchedule
+
+    engine = create_engine('sqlite://')
+    Base.metadata.create_all(engine)
+    base = Configuration()
+    confirmed = base.model_copy(update={
+        'tproxy': base.tproxy.model_copy(update={
+            'update_schedule': TProxyUpdateSchedule(mode='interval', interval_hours=12)}),
+        'rule_sets': (RuleSetSource(name='declared', format='srs',
+                                    url='https://example.org/declared.srs'),),
+    })
+    draft = base.model_copy(update={'tproxy': base.tproxy.model_copy(update={
+        'update_schedule': TProxyUpdateSchedule(mode='window')})})
+    with Session(engine) as session:
+        session.add(ConfigurationRow(id=1, status='confirmed', configuration=confirmed))
+        session.add(ConfigurationRow(id=2, status='draft', configuration=draft))
+        session.commit()
+
+    from vs_router.agent.source_update_job import confirmed_sources
+    schedule, sources = confirmed_sources(engine)
+    assert schedule is not None
+    assert schedule.mode == 'interval' and schedule.interval_hours == 12
+    assert [source.name for source in sources] == ['declared']

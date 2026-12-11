@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useConfiguration } from "../state";
 import { api } from "../api";
 import { queryKeys } from "../query";
-import { displayTitle, sourceDisplayPair, sourceDisplayTitle } from "../labels";
+import { displayTitle, sourceDisplayPair } from "../labels";
 import type {
   ProxyGroup,
   RoutingExit,
@@ -38,6 +38,11 @@ import { Toggle } from "../components/Toggle";
 import { hostValid, nameValid, portValid, engineTagValid } from "../components/validators";
 import { useDraftEditor } from "../hooks/useDraftEditor";
 import { parseShareLinks } from "../shareLinks";
+import {
+  ENTRY_TYPES, ENTRY_TYPE_LABELS, entriesValid, normalizeEntries,
+  suggestEntryType, validateEntryValue,
+} from "../rulesetEntry";
+import type { DraftEntry, EntryType } from "../rulesetEntry";
 import { SecretField } from "./ConnectionEditors";
 import { exitLabel } from "./RoutingMaster";
 
@@ -1166,34 +1171,174 @@ const RULESET_STATUS: Record<
   ok: { label: "ок", tone: "green" },
   failed: { label: "ошибка", tone: "red" },
   not_modified: { label: "не изменён", tone: "blue" },
+  local: { label: "локальный", tone: "blue" },
 };
 
+const NETWORK_FORMATS: readonly RuleSetSource["format"][] = [
+  "srs", "json", "text-domain", "text-cidr", "geosite", "geoip",
+];
+/** Shown under a `regex` row: a working example and the engine's limits. */
+const REGEX_HINT = "Шаблон по имени домена в синтаксисе RE2, например ^ads?\\..*\\.example$";
+
+const RULESET_FORMATS: readonly RuleSetSource["format"][] = [...NETWORK_FORMATS, "local"];
+
+// Blank entry type means "follow the suggestion"; it is resolved before saving.
+type DraftRuleSetSource = Omit<RuleSetSource, "entries"> & { entries?: DraftEntry[] };
+type RuleSetRow = Omit<RuleSetStatus, "entries"> & { entries?: DraftEntry[] };
+
+const rulesetTime = (ts: number | null | undefined) =>
+  ts == null ? "—" : new Date(ts * 1000).toLocaleString("ru-RU");
+
 /**
- * Read-only list of rule-set sources, joined with the agent-owned update status
- * (`GET /api/rulesets`). The privileged manual refresh goes through the typed
- * `update_source` RPC; an operator sees the list but cannot trigger an update.
+ * One row per source. The declaration from the draft and the agent's own
+ * history are joined by name, so a declared source with no run still shows an
+ * honest "never" state. Local sources keep their entries in the snapshot and
+ * never offer a network refresh.
  */
 export function RuleSets() {
-  const { user } = useConfiguration();
-  const canUpdate = user?.role === "admin";
+  const { user, configuration } = useConfiguration();
+  const canEdit = user?.role === "admin";
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<unknown>(null);
+  const [refreshError, setRefreshError] = useState<unknown>(null);
+  const [selected, setSelected] = useState<number | null>(null);
   const sources = useQuery({ queryKey: queryKeys.rulesets(), queryFn: api.rulesets });
+  const presets = useQuery({ queryKey: queryKeys.presetSources(), queryFn: api.presetSources });
+  const catalog = useQuery({ queryKey: queryKeys.presetCatalog(), queryFn: api.presetCatalog });
+  const editor = useDraftEditor<DraftRuleSetSource[]>();
 
-  const refresh = async (row: RuleSetStatus) => {
-    if (!canUpdate || !row.url) return;
-    setError(null);
+  const catalogServices = catalog.data?.services ?? [];
+  const declared: DraftRuleSetSource[] =
+    editor.value ?? (configuration.rule_sets ?? []) as DraftRuleSetSource[];
+  const current = selected === null ? null : declared[selected] ?? null;
+  const entries = current?.entries ?? [];
+  const statusByName = new Map((sources.data ?? []).map((row) => [row.name, row]));
+
+  const rows: RuleSetRow[] = [
+    ...declared.map((source): RuleSetRow => {
+      const status = statusByName.get(source.name);
+      const local = source.format === "local";
+      return {
+        name: source.name,
+        label: source.label ?? status?.label ?? null,
+        entries: source.entries,
+        format: source.format,
+        url: source.url,
+        kind: status?.kind ?? "rule_set",
+        status: local ? "local" : status?.status ?? "never",
+        updatable: local ? false : status?.updatable,
+        stale: local ? false : status?.stale ?? true,
+        last_attempt: status?.last_attempt ?? null,
+        last_success: status?.last_success ?? null,
+        sha256: status?.sha256 ?? null,
+        max_bytes: source.max_bytes ?? status?.max_bytes,
+        max_records: source.max_records ?? status?.max_records,
+        tunnel_fallback: source.tunnel_fallback ?? status?.tunnel_fallback ?? false,
+        declared: true,
+      };
+    }),
+    ...(sources.data ?? []).filter((row) => !declared.some((source) => source.name === row.name)),
+  ];
+
+  const commitSources = (list: DraftRuleSetSource[]): RuleSetSource[] =>
+    list.map((source) => source.format === "local"
+      ? {
+          name: source.name, label: source.label, format: source.format,
+          url: "", entries: normalizeEntries(source.entries ?? []),
+          max_records: source.max_records, max_bytes: source.max_bytes,
+          tunnel_fallback: false,
+        }
+      : {
+          name: source.name, label: source.label, format: source.format,
+          url: source.url, max_records: source.max_records,
+          max_bytes: source.max_bytes, tunnel_fallback: source.tunnel_fallback,
+        });
+
+  const nameTaken = (name: string, index: number) =>
+    declared.some((row, i) => i !== index && row.name === name);
+  const rowValid = (row: DraftRuleSetSource, index: number) =>
+    engineTagValid(row.name) && !nameTaken(row.name, index) &&
+    (row.format === "local"
+      ? entriesValid(row.entries ?? [])
+      : NETWORK_FORMATS.includes(row.format) &&
+        row.url.toLowerCase().startsWith("https://") && row.url.length > 8);
+  const formValid = declared.every(rowValid);
+
+  const update = (patch: Partial<DraftRuleSetSource>) =>
+    editor.setValue(declared.map((row, index) => index === selected ? { ...row, ...patch } : row));
+
+  const changeFormat = (format: RuleSetSource["format"]) =>
+    update(format === "local"
+      ? { format, url: "", entries: current?.entries ?? [] }
+      : { format, entries: undefined });
+
+  const setEntries = (next: DraftEntry[]) => update({ entries: next });
+  const applySuggestion = (index: number, type: EntryType) =>
+    setEntries(entries.map((entry, i) => i === index ? { ...entry, type } : entry));
+  // Suggestions follow typing only while the type is blank (a new row). Once
+  // the operator picks a type, typing never overwrites that explicit choice;
+  // the hint button is the only explicit way to accept a different one.
+  const changeValue = (index: number, value: string) =>
+    setEntries(entries.map((entry, i) => i === index
+      ? { ...entry, value, type: entry.type === "" ? suggestEntryType(value) ?? "" : entry.type }
+      : entry));
+
+  const openEditor = (row: RuleSetRow) => {
+    if (!canEdit) return;
+    let list = declared;
+    let index = list.findIndex((source) => source.name === row.name);
+    if (index === -1) {
+      index = list.length;
+      const format: RuleSetSource["format"] = row.format === "local" ? "local" : "srs";
+      list = [...list, {
+        name: row.name, label: row.label ?? null, format,
+        url: row.format === "local" ? "" : row.url ?? "",
+        entries: row.entries ?? [],
+        max_records: row.max_records ?? 200_000,
+        max_bytes: row.max_bytes ?? 5_000_000,
+        tunnel_fallback: row.tunnel_fallback ?? false,
+      }];
+    }
+    editor.begin(list);
+    setSelected(index);
+  };
+
+  const addSource = () => {
+    editor.begin([...declared, {
+      name: "", label: null, format: "srs", url: "",
+      max_records: 200_000, max_bytes: 5_000_000,
+    }]);
+    setSelected(declared.length);
+  };
+
+  const save = () => void editor.save(
+    (list) => ({ ...configuration, rule_sets: commitSources(list) }),
+  );
+
+  const remove = (row: RuleSetRow) => {
+    const index = declared.findIndex((source) => source.name === row.name);
+    if (index < 0) return;
+    void editor.save(
+      (list) => ({ ...configuration, rule_sets: commitSources(list) }),
+      declared.filter((_, i) => i !== index),
+    );
+  };
+
+  const refresh = async (row: RuleSetRow) => {
+    if (!canEdit || row.updatable === false || row.format === "local" || !row.url) return;
+    setRefreshError(null);
     setBusy(row.name);
     try {
-      await api.updateRuleset({ name: row.name, url: row.url, authorized: true,
+      await api.updateRuleset({
+        name: row.name, url: row.url,
         format: (row.format ?? "auto") as RuleSetUpdate["format"],
-        max_bytes: row.max_bytes,
-        max_records: row.max_records,
-        via_tunnels: row.tunnel_fallback ?? false });
+        authorized: true,
+        max_bytes: row.max_bytes, max_records: row.max_records,
+        via_tunnels: row.tunnel_fallback ?? false,
+      });
       await queryClient.invalidateQueries({ queryKey: queryKeys.rulesets() });
     } catch (err) {
-      setError(err);
+      setRefreshError(err);
     } finally {
       setBusy(null);
     }
@@ -1201,144 +1346,56 @@ export function RuleSets() {
 
   return (
     <>
-      <RuleSetDeclarations />
-    <Card title="Rule-set (источники списков)">
-      <ErrorNotice error={error ?? sources.error} />
-      <InfoNote>
-        Источники списков: статус сообщает агент. Ручное обновление — действие агента, не сохранение черновика; успешная проверка может сменить рабочую версию без общего применения. Для `.srs` кнопка недоступна: бинарные наборы обновляет сам sing-box (по умолчанию раз в сутки).
-      </InfoNote>
-      <DataTable
-        heads={["Имя", "Формат", "Статус", "Актуальность", "Последняя попытка", "Последний успех", "Обновление"]}
-        rows={(sources.data ?? []).map((row) => [
-          row.name,
-          row.format ?? "—",
-          <Badge tone={RULESET_STATUS[row.status].tone}>
-            {RULESET_STATUS[row.status].label}
-          </Badge>,
-          <Badge tone={row.stale ? "amber" : "blue"}>
-            {row.stale ? "устарел" : "не устарел по данным агента"}
-          </Badge>,
-          row.last_attempt != null ? new Date(row.last_attempt * 1000).toLocaleString("ru-RU") : "состояние недоступно",
-          row.last_success != null ? new Date(row.last_success * 1000).toLocaleString("ru-RU") : "состояние недоступно",
-          row.url && canUpdate && row.format !== "srs" ? (
-            <Button
-              size="small"
-              disabled={busy === row.name}
-              aria-label={`Обновить ${row.name}`}
-              onClick={() => void refresh(row)}
-            >
-              Обновить
-            </Button>
-          ) : (
-            "—"
-          ),
-        ])}
-        empty={
-          <EmptyState title="Rule-set не подключены">
-            Источники доменов/IP (rule-set) появятся здесь, когда их объявит
-            контракт и агент вернёт статус обновления.
-          </EmptyState>
-        }
-      />
-    </Card>
-    </>
-  );
-}
-
-/**
- * Declared rule-set sources live in the draft (`configuration.rule_sets`) and are
- * what the agent is allowed to download. The catalog above only *suggests* URLs:
- * every entry carries provenance and an unverified-licence warning, so nothing
- * third-party is presented as a trusted built-in.
- */
-function RuleSetDeclarations() {
-  const { user, configuration } = useConfiguration();
-  const canEdit = user?.role === "admin";
-  const editor = useDraftEditor<RuleSetSource[]>();
-  const presets = useQuery({ queryKey: queryKeys.presetSources(), queryFn: api.presetSources });
-  const catalog = useQuery({ queryKey: queryKeys.presetCatalog(), queryFn: api.presetCatalog });
-  const catalogServices = catalog.data?.services ?? [];
-  const [selected, setSelected] = useState<number | null>(null);
-  const declared = editor.value ?? configuration.rule_sets ?? [];
-  const current = selected === null ? null : declared[selected];
-
-  const update = (patch: Partial<RuleSetSource>) =>
-    editor.setValue(declared.map((row, index) => (index === selected ? { ...row, ...patch } : row)));
-
-  const nameTaken = (name: string, index: number) =>
-    declared.some((row, i) => i !== index && row.name === name);
-  const rowValid = (row: RuleSetSource, index: number) =>
-    engineTagValid(row.name) && !nameTaken(row.name, index) &&
-    (row.format === "srs" || row.format === "json" ||
-     row.format === "text-domain" || row.format === "text-cidr") &&
-    row.url.toLowerCase().startsWith("https://") && row.url.length > 8;
-
-  return (
-    <>
-      <Card title="Объявленные источники">
-        <ErrorNotice error={editor.error} />
+      <Card title="Источники списков">
+        <ErrorNotice error={refreshError ?? sources.error ?? editor.error} />
         <InfoNote>
-          Здесь объявляется, какие списки агент вправе скачивать. Таблица ниже показывает
-          историю именно агентского загрузчика; для бинарных `.srs` она не применима —
-          такие наборы скачивает и обновляет сам sing-box.
-          Галочка «Через туннель» разрешает повторную загрузку списка через любой
-          доступный клиентский туннель, если прямой доступ не удался; без неё
-          используется только обычный путь.
+          Статус и время обновления сообщает агент; «—» означает, что сведений нет.
+          Обновление доступно только для сетевых источников и не сохраняет черновик.
+          Локальные списки хранятся в конфигурации и собираются агентом без сети.
         </InfoNote>
-        <DataTable
-          heads={["Понятное название", "Техническое имя", "Формат", "Адрес",
-            "Через туннель", "Действия"]}
-          rows={declared.map((row, index) => [
-            sourceDisplayTitle(row, catalogServices),
-            row.name || "—",
-            row.format,
-            row.url || "—",
-            <Checkbox
-              key={`tunnel-${row.name}-${index}`}
-              checked={row.tunnel_fallback ?? false}
-              disabled={!canEdit}
-              inputProps={{ "aria-label":
-                `Скачивать ${row.name || index + 1} через туннель при сбое прямого доступа` }}
-              onChange={(event) => {
-                const toggled = declared.map((item, i) => i === index
-                  ? { ...item, tunnel_fallback: event.target.checked }
-                  : item);
-                void editor.save(
-                  (list) => ({ ...configuration, rule_sets: list as RuleSetSource[] }),
-                  toggled,
-                );
-              }}
-            />,
-            <div className="row-actions" key={`${row.name}-${index}`}>
-              <Button disabled={!canEdit} onClick={() => { editor.begin(declared); setSelected(index); }}>
-                Изменить
-              </Button>
-              <DeleteButton
-                label={`Удалить источник ${row.name || index + 1}`}
-                onClick={() => void editor.save(
-                  (list) => ({ ...configuration, rule_sets: list as RuleSetSource[] }),
-                  declared.filter((_, i) => i !== index),
-                )}
-              />
-            </div>,
-          ])}
-          empty={<EmptyState title="Источники не объявлены">
-            Без объявления правила не смогут ссылаться на списки — добавьте источник.
-          </EmptyState>}
-        />
+        <div className="table-wide">
+          <DataTable
+            heads={["Название", "Формат/тип", "Статус", "Последняя попытка", "Последний успех", "Действия"]}
+            rows={rows.map((row) => {
+              const local = row.format === "local" || row.status === "local";
+              const status = RULESET_STATUS[row.status] ?? { label: "нет данных", tone: "blue" as const };
+              return [
+                sourceDisplayPair(row, catalogServices) || row.name,
+                local ? "локальный" : row.format ?? "—",
+                <div key={`status-${row.name}`}>
+                  <Badge tone={status.tone}>{status.label}</Badge>
+                  {row.stale && !local && <Badge tone="amber">устарел</Badge>}
+                </div>,
+                rulesetTime(row.last_attempt),
+                rulesetTime(row.last_success),
+                <div className="row-actions" key={`actions-${row.name}`}>
+                  {!local && row.updatable !== false && canEdit && row.url && (
+                    <Button size="small" disabled={busy === row.name}
+                      aria-label={`Обновить ${row.name}`}
+                      onClick={() => void refresh(row)}>
+                      {busy === row.name ? "Обновление…" : "Обновить"}
+                    </Button>
+                  )}
+                  <Button disabled={!canEdit} onClick={() => openEditor(row)}>Изменить</Button>
+                  <DeleteButton label={`Удалить источник ${row.name}`}
+                    disabled={!canEdit || !declared.some((source) => source.name === row.name)}
+                    onClick={() => remove(row)} />
+                </div>,
+              ];
+            })}
+            empty={<EmptyState title="Источники списков не настроены">
+              Добавьте сетевой или локальный источник, чтобы правила могли ссылаться на списки.
+            </EmptyState>}
+          />
+        </div>
         <FormActions>
-          <Button
-            disabled={!canEdit}
-            onClick={() => {
-              editor.begin([...declared, { name: "", label: null, format: "srs", url: "", max_records: 200000, max_bytes: 5000000 }]);
-              setSelected(declared.length);
-            }}
-          >
-            Добавить источник
-          </Button>
+          <Button disabled={!canEdit} onClick={addSource}>Добавить источник</Button>
         </FormActions>
       </Card>
-      <Dialog open={isPresent(current)} onClose={editor.saving ? undefined : () => { editor.cancel(); setSelected(null); }} fullWidth maxWidth="md">
+
+      <Dialog open={current !== null}
+        onClose={editor.saving ? undefined : () => { editor.cancel(); setSelected(null); }}
+        fullWidth maxWidth="md">
         <DialogTitle>Источник списка: {current?.name || "новый"}</DialogTitle>
         <DialogContent>
           <ErrorNotice error={editor.error} />
@@ -1354,44 +1411,144 @@ function RuleSetDeclarations() {
                     hint="Латиница, цифры, подчёркивание и дефис: так на него ссылаются правила"
                     onChange={(name) => update({ name })} />
                   <SelectField label="Формат" value={current.format}
-                    options={["srs", "json", "text-domain", "text-cidr"] as const}
-                    onChange={(format) => update({ format })} />
-                  <FormWide>
-                    <Field label="Адрес (https)" value={current.url}
-                      valid={current.url.toLowerCase().startsWith("https://") && current.url.length > 8}
-                      hint="Прямая ссылка на правило sing-box: .srs или .json"
-                      onChange={(url) => update({ url })} />
-                  </FormWide>
+                    options={RULESET_FORMATS} onChange={changeFormat} />
+                  {current.format === "local" ? (
+                    <FormWide>
+                      <InfoNote>
+                        Локальный список не скачивается: агент собирает rule-set из записей при
+                        применении. Тип подставляется только для новой записи; ваш явный выбор
+                        при дальнейшем вводе не меняется.
+                      </InfoNote>
+                    </FormWide>
+                  ) : (
+                    <>
+                      <FormWide>
+                        <Field label="Адрес (https)" value={current.url}
+                          valid={current.url.toLowerCase().startsWith("https://") && current.url.length > 8}
+                          hint="Прямая ссылка на список: .srs, .json или текстовый формат"
+                          onChange={(url) => update({ url })} />
+                      </FormWide>
+                      <FormWide>
+                        <Toggle label="Через туннель при сбое прямого доступа"
+                          value={current.tunnel_fallback ?? false}
+                          onChange={(tunnel_fallback) => update({ tunnel_fallback })} />
+                      </FormWide>
+                    </>
+                  )}
                 </FormGrid>
               </PageSection>
-              <PageSection title="Из каталога">
-                {(presets.data?.sources ?? []).length === 0
-                  ? <InfoNote>Каталог недоступен.</InfoNote>
-                  : (presets.data?.sources ?? []).map((source) => (
-                    <div key={source.key} className="preset-source">
-                      <Button onClick={() => update({ url: source.url,
-                        format: source.format === "json" ? "json" : "srs" })}>
-                        {source.name}
-                      </Button>
-                      <Typography variant="body2" color="text.secondary">
-                        {source.provenance}
-                        {source.warning ? " — лицензия не подтверждена, решение за оператором." : ""}
+
+              {current.format === "local" ? (
+                <PageSection title="Записи списка">
+                  <FormWide>
+                    <ExpertDisclosure title="Как писать регулярные выражения"
+                      ariaLabel="Справка по регулярным выражениям">
+                      <Typography variant="body2" component="div">
+                        Шаблон проверяется по имени домена — без схемы, порта и пути.
+                        Синтаксис RE2: работают якоря <code>^</code> и <code>$</code>,{" "}
+                        классы <code>[a-z0-9]</code>, группы и повторы <code>.*</code>,{" "}
+                        <code>+</code>, <code>?</code>.{" "}
+                        Не поддерживаются lookahead и lookbehind <code>(?=</code>,{" "}
+                        <code>(?!</code>, <code>(?&lt;=</code>, обратные ссылки <code>\1</code>{" "}
+                        и атомарные группы <code>(?&gt;</code>.
                       </Typography>
-                    </div>
-                  ))}
-                <InfoNote>
-                  Подставляется только адрес: имя источника выбирает оператор. Проверьте, что
-                  распространение списка допустимо в вашей юрисдикции.
-                </InfoNote>
-              </PageSection>
-              {!rowValid(current, selected) && (
+                      <Typography variant="body2" component="ul">
+                        <li><code>^ads?\..*\.example$</code> — ad.example и ads.что-угодно.example</li>
+                        <li><code>(^|\.)tracker[0-9]*\.</code> — tracker, tracker7, tracker12</li>
+                        <li><code>^cdn-[a-z0-9]+\.example\.net$</code> — поддомены cdn-*</li>
+                      </Typography>
+                      <InfoNote severity="warning">
+                        Для обычных домена и поддоменов выбирайте «домен» или «суффикс домена»:
+                        шаблон нужен только когда без него не обойтись.
+                      </InfoNote>
+                    </ExpertDisclosure>
+                  </FormWide>
+                  {entries.map((entry, index) => {
+                    const suggestion = suggestEntryType(entry.value);
+                    const problem = entry.type ? validateEntryValue(entry.type, entry.value) : null;
+                    // One short hint per row; the precedence rule is stated once
+                    // above the list instead of repeating it on every entry.
+                    // A regex row needs a syntax reminder more than a type
+                    // guess: the operator already picked the type.
+                    const hint = problem ??
+                      (entry.type === "regex"
+                        ? REGEX_HINT
+                        : suggestion
+                          ? `Похоже на: ${ENTRY_TYPE_LABELS[suggestion]}`
+                          : "Тип не определён — выберите вручную");
+                    return (
+                      <div key={`entry-${index}`}>
+                        <FormGrid>
+                          <SelectField ariaLabel={`Тип записи ${index + 1}`}
+                            value={entry.type as EntryType} options={ENTRY_TYPES}
+                            optionLabels={ENTRY_TYPE_LABELS}
+                            onChange={(type) => applySuggestion(index, type)} />
+                          <Field ariaLabel={`Значение записи ${index + 1}`} value={entry.value}
+                            valid={!problem} hint={hint}
+                            onChange={(value) => changeValue(index, value)} />
+                          <FormWide>
+                            <FormActions>
+                              {suggestion && entry.type !== suggestion && (
+                                <Button size="small" onClick={() => applySuggestion(index, suggestion)}>
+                                  Использовать подсказку: {ENTRY_TYPE_LABELS[suggestion]}
+                                </Button>
+                              )}
+                              <DeleteButton
+                                label={`Удалить запись ${index + 1} источника ${current.name || "новый"}`}
+                                onClick={() => setEntries(entries.filter((_, i) => i !== index))} />
+                            </FormActions>
+                          </FormWide>
+                        </FormGrid>
+                      </div>
+                    );
+                  })}
+                  {entries.length === 0 && (
+                    <InfoNote>Добавьте хотя бы одну запись — пустой локальный список не сохраняется.</InfoNote>
+                  )}
+                  {entries.length > 0 && !entriesValid(entries) && (
+                    <InfoNote severity="warning">
+                      Исправьте некорректные записи: черновик не будет сохранён.
+                    </InfoNote>
+                  )}
+                  <FormActions>
+                    <Button onClick={() => setEntries([...entries, { type: "", value: "" }])}>
+                      Добавить запись
+                    </Button>
+                  </FormActions>
+                </PageSection>
+              ) : (
+                <PageSection title="Из каталога">
+                  {(presets.data?.sources ?? []).length === 0
+                    ? <InfoNote>Каталог недоступен.</InfoNote>
+                    : (presets.data?.sources ?? []).map((source) => (
+                      <div key={source.key} className="preset-source">
+                        <Button onClick={() => update({ url: source.url,
+                          format: source.format === "json" ? "json" : "srs" })}>
+                          {source.name}
+                        </Button>
+                        <Typography variant="body2" color="text.secondary">
+                          {source.provenance}
+                          {source.warning ? " — лицензия не подтверждена, решение за оператором." : ""}
+                        </Typography>
+                      </div>
+                    ))}
+                  <InfoNote>
+                    Подставляется только адрес: имя источника выбирает оператор. Проверьте, что
+                    распространение списка допустимо в вашей юрисдикции.
+                  </InfoNote>
+                </PageSection>
+              )}
+
+              {!formValid && (
                 <InfoNote severity="warning">
                   Пока источник не заполнен корректно, черновик не сохранится.
                 </InfoNote>
               )}
-              <EditorFooter saving={editor.saving} valid={declared.every(rowValid)}
-                cancel={() => { editor.cancel(); setSelected(null); }}
-                save={() => void editor.save((list) => ({ ...configuration, rule_sets: list as RuleSetSource[] }))} />
+              <DialogActions>
+                <EditorFooter saving={editor.saving} valid={formValid}
+                  cancel={() => { editor.cancel(); setSelected(null); }}
+                  save={save} />
+              </DialogActions>
             </>
           )}
         </DialogContent>

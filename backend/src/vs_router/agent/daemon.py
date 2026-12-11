@@ -513,6 +513,8 @@ def make_handlers(engine, database, updater=None, runtime_engine=None, clash_cli
                       scheduled=False, via_tunnels=False):
         # Typed, whitelisted data only: the URL is never handed to a shell and
         # the agent re-applies its own allowlist/SSRF policy in build_spec.
+        if format == 'local':
+            raise ApplyError('ruleset.local_not_downloadable')
         if scheduled and (marker := engine.status()) and marker.get('status') not in ('confirmed', 'rolled_back'):
             raise ApplyError('agent.apply_pending')
         return get_updater().update(name=name, url=url, kind=kind, format=format,

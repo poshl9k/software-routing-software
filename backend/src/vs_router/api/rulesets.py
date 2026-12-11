@@ -116,6 +116,18 @@ def list_preset_catalog(response: Response, db: Session = Depends(get_db)) -> di
 
 
 @router.post("/rulesets/update", dependencies=[Depends(admin)])
-def update_ruleset(body: UpdateSourceParams = Body()) -> dict:
-    """Run one manual update through the typed agent RPC (never a shell)."""
+def update_ruleset(body: UpdateSourceParams = Body(), db: Session = Depends(get_db)) -> dict:
+    """Run one manual update through the typed agent RPC (never a shell).
+
+    This is how a *stale remote* list is refreshed. A ``local`` source
+    has no URL to fetch — its rows are already in the active snapshot — so a
+    manual update must fail explicitly instead of sending an empty URL to the
+    agent or letting a same-named remote payload replace inline data.
+    """
+    if body.format == "local" or any(
+            entry.get("name") == body.name and entry.get("format") == "local"
+            for entry in _declared(db)):
+        # Local rows have no network payload to refresh. Reject before the RPC
+        # so the operator gets the same typed code from the panel.
+        raise APIError(400, "ruleset.local_not_downloadable")
     return agent_call("update_source", body)

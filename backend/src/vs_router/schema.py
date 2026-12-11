@@ -1,11 +1,12 @@
 """Versioned JSON contract. References use names, aliases use an explicit @ prefix."""
 import re
 from datetime import datetime
-from ipaddress import ip_address
+from ipaddress import ip_address, ip_network
 from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationInfo, field_validator, model_serializer, model_validator
 
 from vs_router import masking
+from vs_router.local_rules import LocalRuleError, validate_local_entry
 
 Name = Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_]{0,30}$")]
 # Engine-owned tags (DNS servers/rules and references to them) follow sing-box
@@ -847,19 +848,46 @@ class ProxySettings(Model):
     groups: tuple[ProxyGroup, ...] = ()
 
 
-class RuleSetSource(Model):
-    """A *declared* rule-set source profile — a read-only web contract.
+class LocalRuleEntry(Model):
+    """One row of a ``local`` source.
 
-    Off and empty by default; it carries no secret (a source is a name, a
-    format, an https URL and caps) and nothing here is fetched or applied by
-    this contract. The agent downloader owns fetching, SSRF policy, format
-    validation and status; this model only lets the panel/contract describe
-    which sources exist, with strict validation at the boundary so a malformed
-    declaration is rejected before any fetch is considered.
+    ``domain`` is an exact name, ``domain_suffix`` a suffix (``*.name`` input is
+    accepted and stored bare), ``ip`` an IPv4/IPv6 literal, ``cidr`` an
+    IPv4/IPv6 network and ``regex`` a RE2-compatible domain pattern.
+    """
+    type: Literal["domain", "domain_suffix", "ip", "cidr", "regex"]
+    value: str = Field(min_length=1, max_length=2048)
+
+    @model_validator(mode="after")
+    def check_value(self):
+        try:
+            validate_local_entry(self.type, self.value)
+        except LocalRuleError as exc:
+            raise ValueError(exc.code) from None
+        return self
+
+
+class RuleSetSource(Model):
+    """A declared rule-set source — a read-only web contract.
+
+    Two mutually exclusive shapes share one contract:
+
+    * remote (``text-domain``, ``text-cidr``, ``json``, ``geosite``, ``geoip``,
+      ``srs``): an https ``url``, fetched/validated by the agent downloader;
+    * ``local``: ``entries`` of ``{type, value}`` held in the snapshot and
+      rendered inline by the generator. There is no URL, no download and no
+      activation state: a version switch replaces the entries with the version.
+
+    No source carries a secret. Strict validation at the boundary rejects a
+    malformed declaration before any fetch or generation is considered.
     """
     name: EngineTag
-    format: Literal["text-domain", "text-cidr", "json", "geosite", "geoip", "srs"]
-    url: str
+    format: Literal["text-domain", "text-cidr", "json", "geosite", "geoip",
+                    "srs", "local"]
+    #: Required (https) for remote formats; must be empty for ``local``.
+    url: str = ""
+    #: Only for ``local``; the rows of the list, in operator-facing form.
+    entries: tuple[LocalRuleEntry, ...] = ()
     max_records: int = Field(default=200_000, ge=1, le=5_000_000)
     max_bytes: int = Field(default=5_000_000, ge=1024, le=50_000_000)
     # Optional human-facing title; the technical `name` stays the rule tag.
@@ -868,13 +896,75 @@ class RuleSetSource(Model):
     #: path fails (the default path is the operator env override or the first
     #: client tunnel). Off by default: a tunnel attempt costs a timeout and is
     #: only wanted where the management uplink has no working internet route.
+    #: Ignored for ``local``, which is never downloaded.
     tunnel_fallback: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def check_local_entry_values(cls, values):
+        # Canonicalize before nested entry models are built: a top-level
+        # `after` validator cannot replace the instance when called via
+        # `__init__`. Invalid rows are rejected here with their index
+        # (`entries[2]`) so the editor can point at the offending row.
+        if not isinstance(values, dict) or values.get("format") != "local":
+            return values
+        entries = values.get("entries")
+        if entries is None:
+            return values
+        canonical_kinds = ("domain", "domain_suffix", "ip", "cidr")
+        normalized = []
+        for index, entry in enumerate(entries):
+            kind = (entry.get("type") if isinstance(entry, dict)
+                    else getattr(entry, "type", None))
+            value = (entry.get("value") if isinstance(entry, dict)
+                     else getattr(entry, "value", None))
+            try:
+                canonical = validate_local_entry(kind, value)
+            except (LocalRuleError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"ruleset.local_invalid_entry: entries[{index}]") from exc
+            if kind in canonical_kinds:
+                if isinstance(entry, dict):
+                    normalized.append({**entry, "value": canonical})
+                else:
+                    normalized.append(entry.model_copy(update={"value": canonical}))
+            else:
+                normalized.append(entry)
+        return {**values, "entries": tuple(normalized)}
 
     @model_validator(mode="after")
     def check_url(self):
-        if not self.url.lower().startswith("https://"):
-            raise ValueError("ruleset.https_required")
+        if self.format == "local":
+            # Local rows live in the version snapshot: no URL and no download
+            # history may ever be attached to this declaration.
+            if self.url != "":
+                raise ValueError("ruleset.local_url_must_be_empty")
+            if not self.entries:
+                raise ValueError("ruleset.local_empty")
+            for index, entry in enumerate(self.entries):
+                try:
+                    validate_local_entry(entry.type, entry.value)
+                except LocalRuleError as exc:
+                    raise ValueError(
+                        f"ruleset.local_invalid_entry: entries[{index}]: {exc.code}"
+                    ) from exc
+            return self
+        else:
+            if not self.url:
+                raise ValueError("ruleset.url_required")
+            if self.entries:
+                raise ValueError("ruleset.local_entries_only")
+            if not self.url.lower().startswith("https://"):
+                raise ValueError("ruleset.https_required")
         return self
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        data = handler(self)
+        if self.format != "local":
+            # Remote formats have no local rows; keep their wire shape stable.
+            data.pop("entries", None)
+        return data
 
 
 class RuleGroup(Model):

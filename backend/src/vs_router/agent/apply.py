@@ -408,11 +408,16 @@ class ApplyEngine:
     def _materialize_rule_sets(self, version) -> None:
         """Fetch/validate every referenced rule set before sing-box is installed.
 
-        The generator emits local paths for all formats (binary ``.srs`` kept
-        byte-exact, textual formats materialized as source documents). The file
-        must exist and be validated before the config referencing it is checked
-        or activated. Fetching stays inside the agent's typed updater with the
-        same SSRF/allowlist policy as manual refreshes.
+        The generator emits local paths for downloaded formats (binary ``.srs``
+        kept byte-exact, textual formats materialized as source documents). The
+        file must exist and be validated before the config referencing it is
+        checked or activated. Fetching stays inside the agent's typed updater
+        with the same SSRF/allowlist policy as manual refreshes.
+
+        ``local`` sources are skipped entirely: their rows are rendered inline
+        into the generated config from this version's snapshot. They need no
+        file and no network, so an apply (or rollback) cannot depend on a source
+        store that belongs to a different version.
         """
         from ..validators import referenced_rule_sets
         # A declared source that no rule matches is not part of the rendered
@@ -420,7 +425,7 @@ class ApplyEngine:
         # every apply turns a single unused/unreachable URL into a stuck apply.
         referenced = referenced_rule_sets(version.configuration)
         sources = [source for source in version.configuration.rule_sets
-                   if source.name in referenced]
+                   if source.name in referenced and source.format != 'local']
         if not sources:
             return
         import os
@@ -450,34 +455,50 @@ class ApplyEngine:
             fallback_binds=fallback_binds,
             srs_validator=(srs_engine_validator(self.executor)
                            if any(source.format == 'srs' for source in sources) else None))
-        activated = {}
-        for record in updater.status():
-            if record.get('status') in ('ok', 'not_modified'):
-                activated[record.get('name')] = (record.get('url'), record.get('format'))
+        # The store owns a durable identity (configured URL + declared format +
+        # sha256) beside each verified active file. It is independent of the
+        # capped history and stores the original URL, so history eviction and a
+        # redirect cannot by themselves cause a needless fetch. Injected updater
+        # doubles without a store keep the legacy history-based check.
+        store = getattr(updater, 'store', None)
+
+        def _trusted(source, kind: str) -> bool:
+            if store is not None:
+                return store.ensure_active_identity(
+                    source.name, url=source.url, format=source.format, kind=kind)
+            return any(record.get('name') == source.name
+                       and record.get('status') in ('ok', 'not_modified')
+                       and record.get('url') == source.url
+                       and record.get('format') == source.format
+                       for record in updater.status())
+
         for source in sources:
-            # An already activated set was validated when it was fetched. Refetching
-            # it on every apply turns a source outage into a minutes-long apply, so
-            # a set whose URL and format are unchanged is left to the scheduled
-            # updater; only a new or changed source is materialized here.
+            # Only a verified copy of *this exact declaration* may skip the
+            # network, even on a source outage.
             kind = rule_set_kind(source.format)
-            active = active_rule_set_path(source.name, kind)
-            if active.is_file() and activated.get(source.name) == (source.url, source.format):
+            if _trusted(source, kind):
                 continue
             try:
                 updater.update(name=source.name, url=source.url, kind=kind,
                                format=source.format, authorized=True,
-                               max_bytes=source.max_bytes,
+                               timeout=5, max_bytes=source.max_bytes,
                                max_records=source.max_records,
                                via_tunnels=getattr(source, 'tunnel_fallback', False))
             except (DownloadError, RuleSetError) as exc:
-                # A temporary source outage must not block an otherwise valid
-                # configuration apply. Keep using the last atomically activated
-                # set; fail only when there is no usable local fallback.
-                if active.is_file():
+                # A temporary outage may keep the last good copy live, but only
+                # if it still matches this source declaration. A changed URL or
+                # format, or a replaced active file, must fail the apply instead
+                # of silently applying another source's content.
+                if _trusted(source, kind) or (store is None and
+                        active_rule_set_path(source.name, kind).is_file()):
                     logger.warning('rule-set refresh skipped for %s: %s',
                                    source.name, type(exc).__name__)
                     continue
-                raise
+                reason = exc.code if isinstance(exc, (DownloadError, RuleSetError)) else str(exc)
+                raise ValueError(
+                    f'rule-set refresh failed for {source.name} ({reason}): '
+                    f'no verified active copy for url={source.url} '
+                    f'format={source.format}') from exc
 
     def _install(self, contents, marker, validators, files=None, steps=None,
                  steps_before=None, trusted_files=None, trusted_phases=None):

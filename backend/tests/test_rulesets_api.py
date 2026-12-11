@@ -111,6 +111,7 @@ def test_sources_view_declared_without_history_is_never_and_stale():
     rows = sources_view([DECLARED], [], now=1_000_000.0)
     assert rows == [{
         "name": "geo", "format": "geosite", "url": DECLARED["url"], "kind": "rule_set",
+        "label": None, "entries": (),
         "status": "never", "stale": True, "last_attempt": None, "last_success": None,
         "sha256": None, "max_bytes": 5_000_000, "max_records": 200_000,
         "tunnel_fallback": False, "declared": True,

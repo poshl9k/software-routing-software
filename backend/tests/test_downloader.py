@@ -68,6 +68,21 @@ def make_updater(tmp_path, *, responses, mapping=None, builtin=None, **kw):
     return updater, store, transport
 
 
+def test_address_retries_share_timeout(tmp_path, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr('vs_router.agent.downloader.time.monotonic', lambda: now[0])
+    updater, _, transport = make_updater(tmp_path, responses=[TimeoutError(), response()])
+    original = transport.fetch
+    def slow(**kwargs):
+        now[0] += 5
+        return original(**kwargs)
+    transport.fetch = slow
+    with pytest.raises(DownloadError, match='download.timeout'):
+        fetch(user_spec(updater, timeout=5), transport=transport,
+              resolver=lambda _: [PUBLIC, '1.1.1.1'])
+    assert len(transport.calls) == 1
+
+
 def user_spec(updater, url="https://public.example/x", **overrides):
     return updater.build_spec(name="sub1", url=url, authorized=True, **overrides)
 
@@ -182,7 +197,7 @@ def test_address_fallback_after_unreachable_ipv6(tmp_path):
                    resolver=fixed_resolver({"public.example": [v6, PUBLIC]}))
     assert result.content == "ok"
     assert [call["connect_ip"] for call in transport.calls] == [v6, PUBLIC]
-    assert all(call["timeout"] == spec.timeout and call["max_bytes"] == spec.max_bytes
+    assert all(0 < call["timeout"] <= spec.timeout and call["max_bytes"] == spec.max_bytes
                for call in transport.calls)
 
 
@@ -279,7 +294,7 @@ def test_timeout_is_mapped(tmp_path):
         updater.update(name="sub1", url="https://public.example/x", authorized=True,
                        timeout=5)
     assert exc.value.code == "download.timeout"
-    assert transport.calls[0]["timeout"] == 5
+    assert 0 < transport.calls[0]["timeout"] <= 5
 
 
 def test_transport_error_is_mapped(tmp_path):

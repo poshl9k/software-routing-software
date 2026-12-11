@@ -1,4 +1,6 @@
 /** Hand-maintained mirror of backend/src/vs_router/schema.py. Secrets stay opaque. */
+import type { RuleSetEntry } from "./rulesetEntry";
+
 export type Secret =
   { redacted: true } | { encrypted: true; ciphertext: string }
   | { plaintext: string }; // Write-only API input; encrypted by the server.
@@ -385,8 +387,11 @@ export interface RuleSetSource {
   name: string;
   /** Optional human-facing title shown before the technical name. */
   label?: string | null;
-  format: "text-domain" | "text-cidr" | "json" | "geosite" | "geoip" | "srs";
+  format: "text-domain" | "text-cidr" | "json" | "geosite" | "geoip" | "srs" | "local";
+  /** Empty for `local`; the agent stores validated entries in the snapshot instead. */
   url: string;
+  /** Mixed local list; non-empty for `format: "local"`, absent for network sources. */
+  entries?: RuleSetEntry[];
   max_records: number;
   max_bytes: number;
   /** Retry the download through a client tunnel when the direct path fails. */
@@ -418,10 +423,16 @@ export interface PresetSourcesResponse {
 /** A rule-set source joined with its agent-owned update status (read-only). */
 export interface RuleSetStatus {
   name: string;
+  /** Human title from the declaration; absent on agent-history-only rows. */
+  label?: string | null;
+  /** Validated entries for a `local` source; absent for network sources. */
+  entries?: RuleSetEntry[];
   format: string | null;
   url: string | null;
   kind: string;
-  status: "never" | "ok" | "failed" | "not_modified";
+  status: "never" | "ok" | "failed" | "not_modified" | "local";
+  /** Backend capability flag: false for local sources (no network update). */
+  updatable?: boolean;
   stale: boolean;
   last_attempt: number | null;
   last_success: number | null;
@@ -436,7 +447,7 @@ export interface RuleSetUpdate {
   name: string;
   url: string;
   kind?: "rule_set" | "subscription";
-  format?: "auto" | "sing-box" | "clash" | "v2ray" | "base64" | "json" | "rule-set" | "text" | "text-domain" | "text-cidr" | "geosite" | "geoip" | "srs";
+  format?: "auto" | "sing-box" | "clash" | "v2ray" | "base64" | "json" | "rule-set" | "text" | "text-domain" | "text-cidr" | "geosite" | "geoip" | "srs" | "local";
   authorized?: boolean;
   max_bytes?: number;
   max_records?: number;

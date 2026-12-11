@@ -101,7 +101,7 @@ class UpdateSourceParams(Model):
     kind: Literal["subscription", "rule_set"] = "rule_set"
     format: Literal["auto", "sing-box", "clash", "v2ray", "base64",
                     "json", "rule-set", "text", "text-domain", "text-cidr",
-                    "geosite", "geoip", "srs"] = "auto"
+                    "geosite", "geoip", "srs", "local"] = "auto"
     # Explicit, separate permission for a user-supplied (non-built-in) source.
     authorized: StrictBool = False
     scheduled: StrictBool = False

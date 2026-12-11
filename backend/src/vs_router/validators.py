@@ -184,9 +184,12 @@ def validate_configuration(c):
         fail("tproxy.ruleset_unavailable")
     # Product routing rules reference the same declared sources (ADR-0031).
     # Line-oriented sources are materialized by the agent into a local sing-box
-    # rule-set before apply, so they are valid references too.
+    # rule-set before apply; `local` rows are rendered inline from the
+    # snapshot by the generator. Both are valid references — neither reaches
+    # the downloader, so neither adds a network dependency to apply.
     engine_formats = {s.name: s.format for s in c.rule_sets}
-    usable_formats = ('srs', 'json', 'text-domain', 'text-cidr', 'geosite', 'geoip')
+    usable_formats = ('srs', 'json', 'text-domain', 'text-cidr', 'geosite',
+                      'geoip', 'local')
     groups = {group.name: group for group in c.rule_groups}
     if len(groups) != len(c.rule_groups):
         fail('routing.rule_group_duplicate')

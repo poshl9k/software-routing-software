@@ -90,6 +90,7 @@ export function SelectField<T extends string>({
   disabled,
   required = false,
   ariaLabel,
+  optionLabels,
 }: {
   label?: string;
   value: T;
@@ -99,6 +100,8 @@ export function SelectField<T extends string>({
   /** Opt-in: only mark an empty value as an error when the field is required. */
   required?: boolean;
   ariaLabel?: string;
+  /** Russian display names for enum values whose raw form is a machine token. */
+  optionLabels?: Partial<Record<T, string>>;
 }) {
   return (
     <Select
@@ -109,7 +112,7 @@ export function SelectField<T extends string>({
       error={required && !value}
       helperText={required && !value ? "Выберите значение" : undefined}
       placeholder={{ label: "Выберите", disabled: true }}
-      options={options.map((o) => ({ value: o, label: o }))}
+      options={options.map((o) => ({ value: o, label: optionLabels?.[o] ?? o }))}
       onChange={(v) => onChange(v as T)}
     />
   );

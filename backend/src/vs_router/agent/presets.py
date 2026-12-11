@@ -296,12 +296,18 @@ def sources_view(declared: list[dict], history: list[dict], *, now: float,
     from .rulesets import DEFAULT_STALE_AFTER_SECONDS, staleness
     threshold = DEFAULT_STALE_AFTER_SECONDS if stale_after_seconds is None else stale_after_seconds
     rows: dict[str, dict] = {}
+    # Local lists carry their data in the snapshot. There is no downloader
+    # history to join: a history row with the same name (a stale remote source
+    # that used to own the tag) must not make an inline list look failed/stale.
+    local_names = {entry.get("name") for entry in declared
+                   if entry.get("format") == "local"}
     for entry in declared:
         name = entry.get("name")
         if not name:
             continue
         rows[name] = {
             "name": name, "format": entry.get("format"), "url": entry.get("url"),
+            "label": entry.get("label"), "entries": entry.get("entries", ()),
             "kind": entry.get("kind", "rule_set"), "status": "never", "stale": True,
             "last_attempt": None, "last_success": None, "sha256": None,
             "max_bytes": entry.get("max_bytes", 5_000_000),
@@ -311,11 +317,12 @@ def sources_view(declared: list[dict], history: list[dict], *, now: float,
         }
     for entry in history:
         name = entry.get("name")
-        if not name:
+        if not name or name in local_names:
             continue
         row = rows.get(name)
         if row is None:
             row = {"name": name, "format": None, "url": entry.get("url"),
+                   "label": None, "entries": (),
                    "kind": entry.get("kind", "rule_set"), "status": "never",
                    "stale": True, "last_attempt": None, "last_success": None,
                    "sha256": None, "declared": False}
@@ -334,6 +341,12 @@ def sources_view(declared: list[dict], history: list[dict], *, now: float,
                 row["sha256"] = entry["sha256"]
         rows[name] = row
     for row in rows.values():
+        if row["name"] in local_names:
+            # Declared rows are authoritative: no downloader history, staleness
+            # or tunnel fallback applies, and the raw entries stay visible.
+            row.update(status="local", stale=False, kind="local",
+                       updatable=False, tunnel_fallback=False)
+            continue
         row["stale"] = staleness(now=now, last_success=row["last_success"],
                                  stale_after_seconds=threshold).stale
     return sorted(rows.values(), key=lambda r: r["name"])

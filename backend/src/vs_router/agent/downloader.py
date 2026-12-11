@@ -91,6 +91,7 @@ MAX_INCLUDE_DEPTH = 4                # v2fly include: chains
 MATERIALIZER_VERSION = 2             # bump when normalization semantics change
 MAX_RESOLVED_ADDRESSES = 16
 HISTORY_LIMIT = 200
+IDENTITY_VERSION = 1                 # durable active-file identity schema version
 
 #: Default on-host store for staged/active sources and history.
 
@@ -417,6 +418,7 @@ def fetch(spec: SourceSpec, *, transport: Transport, resolver: Callable[[str], l
     redirect is only followed to an already-authorized host.
     """
     url = spec.url
+    deadline = time.monotonic() + spec.timeout
     for hop in range(MAX_REDIRECTS + 1):
         scheme, host, _ = _split(url)
         if scheme != 'https' and not (allow_plaintext and scheme == 'http'):
@@ -431,9 +433,12 @@ def fetch(spec: SourceSpec, *, transport: Transport, resolver: Callable[[str], l
         addresses = resolve_public(host, resolver, bootstrap_resolver=bootstrap_resolver)
         last_error: OSError | None = None
         for connect_ip in addresses:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise DownloadError('download.timeout')
             try:
                 response = transport.fetch(url=url, connect_ip=connect_ip,
-                                           timeout=spec.timeout, max_bytes=spec.max_bytes,
+                                           timeout=remaining, max_bytes=spec.max_bytes,
                                            etag=spec.etag, last_modified=spec.last_modified)
                 break
             except (OSError, ssl.SSLError) as exc:
@@ -724,6 +729,99 @@ class SourceStore:
                       'version': version}
         self.fs.write(self.validators_path(), json.dumps(data))
 
+    # -- durable active-file identity --------------------------------------
+    # Kept apart from the capped history: apply must be able to prove that the
+    # active bytes are the verified copy for a declaration after the history
+    # has been shortened or the fetch followed a redirect.
+
+    def identity_path(self) -> Path:
+        return self.base / 'identity.json'
+
+    def read_identities(self) -> dict:
+        raw = self._read_or_none(self.identity_path())
+        if raw is None:
+            return {}
+        try:
+            loaded = json.loads(raw)
+        except ValueError:
+            return {}
+        return loaded if isinstance(loaded, dict) else {}
+
+    def identity(self, name: str) -> dict | None:
+        entry = self.read_identities().get(name)
+        return entry if isinstance(entry, dict) else None
+
+    def active_digest(self, name: str, kind: str) -> str | None:
+        """sha256 of the active bytes, or ``None`` when absent/unreadable.
+
+        Hashing the local file is the cheap check that makes skipping the
+        network safe: it proves the active file still is the verified copy a
+        successful fetch activated, not a stale or foreign set.
+        """
+        try:
+            raw = self._read(self.active_path(name, kind), binary=True)
+        except (OSError, UnicodeError, ValueError):
+            return None
+        if isinstance(raw, str):
+            raw = raw.encode('utf-8')
+        return hashlib.sha256(raw).hexdigest()
+
+    def save_identity(self, name: str, *, url: str, format: str, sha256: str,
+                      kind: str, size: int | None = None) -> None:
+        """Bind a verified payload to the *configured* URL and declared format."""
+        data = self.read_identities()
+        data[name] = {'version': IDENTITY_VERSION, 'url': url, 'format': format,
+                      'sha256': sha256, 'kind': kind, 'size': size}
+        self.fs.write(self.identity_path(), json.dumps(data))
+
+    @staticmethod
+    def _identity_matches(entry, *, url: str, format: str, kind: str,
+                          digest: str) -> bool:
+        return (isinstance(entry, dict)
+                and entry.get('version') == IDENTITY_VERSION
+                and entry.get('url') == url
+                and entry.get('format') == format
+                and entry.get('kind') == kind
+                and isinstance(entry.get('sha256'), str)
+                and entry['sha256'] == digest)
+
+    def identity_matches(self, name: str, *, url: str, format: str,
+                         kind: str) -> bool:
+        """True iff a verified identity describes the current active bytes."""
+        digest = self.active_digest(name, kind)
+        return (digest is not None
+                and self._identity_matches(self.identity(name), url=url,
+                                           format=format, kind=kind, digest=digest))
+
+    def ensure_active_identity(self, name: str, *, url: str, format: str,
+                               kind: str) -> bool:
+        """Verify the active set, migrating a trustworthy history entry once.
+
+        Hosts upgraded from a history-only version have no identity yet. Only a
+        successful (``ok``) record with a sha256, carrying the declared URL and
+        format and whose digest equals the active bytes is adopted. Failed,
+        unhashed, wrong-URL or wrong-format records are never trusted, so a
+        changed URL cannot silently inherit another source's active file.
+        """
+        digest = self.active_digest(name, kind)
+        if digest is None:
+            return False
+        if self._identity_matches(self.identity(name), url=url, format=format,
+                                  kind=kind, digest=digest):
+            return True
+        for entry in reversed(self.read_history()):
+            if entry.get('name') != name or entry.get('status') != 'ok':
+                continue
+            sha = entry.get('sha256')
+            if not isinstance(sha, str) or not sha or sha != digest:
+                continue
+            if entry.get('url') != url or entry.get('format') != format:
+                continue
+            self.save_identity(name, url=url, format=format, sha256=sha, kind=kind,
+                               size=entry.get('size'))
+            return True
+        return False
+
     # -- activation ---------------------------------------------------------
     def activate(self, spec: SourceSpec, *, content: str | bytes, sha256: str,
                  size: int, url: str, detected: str, binary: bool = False) -> Path:
@@ -897,6 +995,10 @@ class SourceUpdater:
                    etag: str | None = None,
                    last_modified: str | None = None) -> SourceSpec:
         """Resolve authorization and allowlist for a request, before any I/O."""
+        if format == 'local':
+            # Local rows are part of the version snapshot; there is nothing to
+            # fetch and no URL to authorize. Fail closed before any I/O.
+            raise DownloadError('ruleset.local_not_downloadable')
         _, host, _ = _split(url)
         # The active file kind follows the declared format: a binary SRS set
         # needs a byte-exact ``.srs`` path, not a textual ``.rule_set`` path.
@@ -988,8 +1090,16 @@ class SourceUpdater:
         # format that produces a durable active file.
         durable_source = materialized_source or binary or spec.format == "json"
         validator_version = MATERIALIZER_VERSION if materialized_source else None
-        etag, last_modified = self.store.latest_validators(
-            name, spec.url, version=validator_version)
+        # A conditional request is only safe when the verified active copy is
+        # present: a 304 has no body, so a missing/damaged file could never be
+        # repaired from it. Drop the validators otherwise and force a full body.
+        verified_active = self.active_is_current(
+            name=name, url=spec.url, format=format, kind=spec.kind)
+        if verified_active:
+            etag, last_modified = self.store.latest_validators(
+                name, spec.url, version=validator_version)
+        else:
+            etag, last_modified = None, None
         if etag or last_modified:
             spec = self.build_spec(name=name, url=url, kind=kind, format=format,
                                    authorized=authorized, max_bytes=max_bytes,
@@ -997,6 +1107,20 @@ class SourceUpdater:
                                    etag=etag, last_modified=last_modified)
         try:
             result, via = self._fetch_any(spec, name, via_tunnels=via_tunnels)
+            if result.not_modified and not self.store.identity_matches(
+                    name, url=spec.url, format=format, kind=spec.kind):
+                # The copy vanished/changed since the pre-check. Retry once
+                # with no conditional headers: that is the only way to get a
+                # body when the server answered 304. A full retry result falls
+                # through to the normal validation/activation path below.
+                retry_spec = self.build_spec(
+                    name=name, url=url, kind=kind, format=format,
+                    authorized=authorized, max_bytes=max_bytes,
+                    max_records=max_records, timeout=timeout)
+                result, via = self._fetch_any(retry_spec, name,
+                                              via_tunnels=via_tunnels)
+                if result.not_modified:
+                    raise DownloadError('download.active_missing')
             if result.not_modified:
                 # Keep the active set and the previous content; refresh only the
                 # validators/attempt bookkeeping. Not a failure.
@@ -1076,6 +1200,11 @@ class SourceUpdater:
             self.store.activate(spec, content=content, sha256=sha256,
                                 size=size, url=result.url, detected=detected,
                                 binary=binary)
+            # Identity uses the configured URL (never a redirect final hop) and
+            # the declared format, so apply's cache check survives both a
+            # capped history and a redirect.
+            self.store.save_identity(name, url=spec.url, format=format,
+                                     sha256=sha256, kind=spec.kind, size=size)
             self.store.save_validators(name, url=spec.url, etag=result.etag,
                                        last_modified=result.last_modified,
                                        version=validator_version)
@@ -1096,6 +1225,14 @@ class SourceUpdater:
     def status(self) -> list[dict]:
         """Return the append-only update history (oldest first)."""
         return self.store.read_history()
+
+    def active_is_current(self, *, name: str, url: str, format: str,
+                          kind: str | None = None) -> bool:
+        """True when a verified active set matches this exact declaration."""
+        if kind is None:
+            kind = rule_set_kind(format)
+        return self.store.ensure_active_identity(
+            name, url=url, format=format, kind=kind)
 
     # -- scheduled update ---------------------------------------------------
     def run_scheduled(self, *, name: str, url: str, kind: str = 'rule_set',
