@@ -94,6 +94,19 @@ def save_version(session: Session, version: ConfigurationVersion) -> Configurati
     return row
 
 
+class DHCPNoteRow(Base):
+    """Operator DHCP client labels, kept outside immutable version snapshots.
+
+    A note changes no generated service file. Storing it on its own revisioned
+    row lets the panel save it as metadata without touching a draft/confirmed
+    configuration or calling the agent (see docs/router-hot-apply-audit.md).
+    """
+    __tablename__ = "dhcp_client_notes"
+    key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    notes: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
+    revision: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+
+
 class MasterBridgeSetting(Base):
     """Node-owned encrypted bearer generations, independent of portal SQLite."""
     __tablename__ = 'master_bridge_settings'

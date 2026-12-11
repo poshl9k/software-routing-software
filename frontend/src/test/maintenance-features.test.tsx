@@ -35,7 +35,7 @@ it("shows a warning instead of crashing when ping has no replies",async()=>{
 });
 
 it("loads runtime leases in the DHCP leases tab",async()=>{
-  setup(emptyConfiguration,(path)=>path==="/api/dhcp/leases"?new Response(JSON.stringify([{ip:"192.168.1.5",mac:"aa:bb",hostname:"laptop",subnet:"192.168.1.0/24",expires_in:90}])):new Response("{}"));
+  setup(emptyConfiguration,(path)=>path==="/api/dhcp/leases"?new Response(JSON.stringify([{ip:"192.168.1.5",mac:"aa:bb",hostname:"laptop",subnet:"192.168.1.0/24",expires_in:90}])):path==="/api/dhcp/notes"?new Response(JSON.stringify({notes:[]})):new Response("{}"));
   const user=userEvent.setup();mount(<DHCP/>);await user.click(screen.getByRole("tab",{name:"Аренды"}));expect(await screen.findByText("laptop")).toBeVisible();expect(screen.getByText("1 мин")).toBeVisible();
 });
 it("opens the tunnel peer QR dialog from a blob response",async()=>{
@@ -165,7 +165,7 @@ it("keeps the bare backup URL and deep-links diagnostic and release tabs",async(
   render(<MemoryRouter initialEntries={["/maintenance"]}><RouterProvider><Maintenance/><Location/></RouterProvider></MemoryRouter>);
   const user=userEvent.setup();
   expect(screen.getByTestId("location")).toHaveTextContent("/maintenance");
-  expect(screen.getByText(/Импорт создаёт черновик/)).toBeVisible();
+  expect(screen.getByText(/Импорт подготавливает изменения/)).toBeVisible();
   expect(screen.queryByRole("button",{name:"Ping"})).toBeNull();
   await user.click(screen.getByRole("tab",{name:"Диагностика"}));
   expect(screen.getByTestId("location")).toHaveTextContent("/maintenance?tab=diagnostics");
@@ -212,8 +212,8 @@ it("shows the generated tunnel port rule on the WAN firewall tab", async () => {
 });
 it("warns that backup import needs a free draft and does not activate host config",async()=>{
   setup(emptyConfiguration);mount(<Maintenance/>);
-  expect(await screen.findByText(/Перед импортом сбросьте текущий черновик/)).toBeVisible();
-  expect(screen.getByText(/Импорт создаёт черновик, не применяет конфигурацию/)).toBeVisible();
+  expect(await screen.findByText(/Перед импортом отмените текущие неприменённые изменения/)).toBeVisible();
+  expect(screen.getByText(/Импорт подготавливает изменения, но не применяет конфигурацию/)).toBeVisible();
 });
 it("imports backup into a draft without applying it",async()=>{
   let imported=false;
@@ -230,9 +230,10 @@ it("imports backup into a draft without applying it",async()=>{
   Object.defineProperty(file,"text",{value:async()=>JSON.stringify({schema_version:1,versions:[{},{}],users:[]})});
   await userEvent.upload(screen.getByRole("button",{name:"Выбрать файл импорта"}).querySelector("input")!,file);
   await userEvent.click(await screen.findByRole("checkbox",{name:/Разрешить пропуск записей без секретов/}));
-  await userEvent.click(await screen.findByRole("button",{name:"Импортировать в черновик"}));
-  expect(await screen.findByText(/Создан черновик из последней версии; пропущено версий: 1/)).toBeVisible();
-  expect(screen.getByRole("link",{name:"Открыть применение"})).toHaveAttribute("href","/apply");
+  await userEvent.click(await screen.findByRole("button",{name:"Подготовить восстановление"}));
+  expect(await screen.findByText(/Подготовлены изменения из последней версии; пропущено версий: 1/)).toBeVisible();
+  for (const link of screen.getAllByRole("link",{name:"Проверить изменения"}))
+    expect(link).toHaveAttribute("href","/apply");
   expect(fetch).toHaveBeenCalledWith("/api/backup/restore",expect.objectContaining({
     method:"POST",body:expect.stringContaining('"allow_partial":true'),
   }));

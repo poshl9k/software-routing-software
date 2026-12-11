@@ -97,6 +97,21 @@ describe("error copy", () => {
     expect(screen.getAllByText(/management\.endpoint_required/)).toHaveLength(1);
   });
 
+  it("uses truthful copy for a product-identity mismatch", () => {
+    const text = applyErrorText({ code: "configuration.profile_mismatch", message: "configuration.profile_mismatch" });
+    expect(text).toContain("конфигурация сохранена для другого продукта");
+    expect(text).not.toMatch(/черновик/i);
+  });
+
+  it("gives a fallback message when an error carries no readable reason", () => {
+    render(
+      <MemoryRouter>
+        <ErrorNotice error={new Error("")} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("Не удалось выполнить действие. Причина неизвестна; попробуйте ещё раз.")).toBeVisible();
+  });
+
   it("keeps the raw code when the message explains it", () => {
     render(
       <MemoryRouter>

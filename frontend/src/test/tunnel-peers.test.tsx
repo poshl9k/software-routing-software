@@ -22,11 +22,11 @@ const server: Tunnel = {
 const config = (tunnels: Tunnel[] = [server]): Configuration => ({ ...emptyConfiguration, tunnels });
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 type Extra = (path: string, init?: RequestInit) => Response | Promise<Response>;
-async function mount(configuration = config(), extra: Extra = () => json({})) {
+async function mount(configuration = config(), extra: Extra = () => json({}), draft?: Record<string, unknown>) {
   const fetch = vi.fn((path: string, init?: RequestInit) => {
     if (path === "/api/versions") return Promise.resolve(json([{ id: 1, status: "confirmed", configuration }]));
     if (path === "/api/status/services") return Promise.resolve(json({ generated_at: "2026-01-01T00:00:00Z", services: [] }));
-    if (path === "/api/draft") return Promise.resolve(json({ id: 2, status: "draft", configuration: JSON.parse(String(init?.body)) }));
+    if (path === "/api/draft") return Promise.resolve(json(draft ?? { id: 2, status: "draft", configuration: JSON.parse(String(init?.body)) }));
     return Promise.resolve(extra(path, init));
   });
   vi.stubGlobal("fetch", fetch);
@@ -110,7 +110,7 @@ it("criterion_2_tunnel_fields_notes_and_draft_summary_are_preserved", async () =
   for (const label of ["Имя туннеля", "Интерфейс", "Роль", "Протокол", "Адрес туннеля", "Публичный ключ", "Порт", "Публичный адрес (endpoint)", "Приватный ключ"])
     expect(within(editor).getByLabelText(label)).toBeVisible();
   expect(within(editor).getByText(/Устройство создаётся автоматически/)).toBeVisible();
-  expect(within(editor).getByText(/Сохранение создаёт только черновик/)).toBeVisible();
+  expect(within(editor).getByText(/Сохранение записывает настройки в панель/)).toBeVisible();
   expect(within(editor).getByRole("switch", { name: "Открыть порт на WAN" })).toBeChecked();
   expect(within(editor).queryByRole("checkbox", { name: "Использовать туннель как маршрут по умолчанию" })).not.toBeInTheDocument();
   expect(within(editor).queryByLabelText("Имя пира")).not.toBeInTheDocument();
@@ -188,7 +188,7 @@ it("criterion_4_keygen_adds_one_local_peer_and_allows_immediate_naming", async (
   expect(within(peer).getByLabelText("Публичный ключ пира")).toHaveValue("new-public");
   expect(within(peer).getByLabelText("Приватный ключ пира (входит в клиентский конфиг)")).toHaveValue("new-private");
   fill(peer, "Имя пира", "tablet");
-  await userEvent.click(within(peer).getByRole("button", { name: "Сохранить" }));
+  await userEvent.click(within(peer).getByRole("button", { name: "Готово" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: /Пир:/ })).not.toBeInTheDocument());
   expect(within(editor).getByText("tablet")).toBeVisible();
   expect(calls(fetch, "/api/draft")).toHaveLength(0);
@@ -295,7 +295,7 @@ it("criterion_5_criterion_6_new_tunnel_disables_qr_and_conf_without_requests", a
   await userEvent.click(within(editor).getByRole("button", { name: "+ Добавить пира" }));
   const peer = await screen.findByRole("dialog", { name: "Пир: Новый пир" });
   fill(peer, "Имя пира", "newpeer");
-  await userEvent.click(within(peer).getByRole("button", { name: "Сохранить" }));
+  await userEvent.click(within(peer).getByRole("button", { name: "Готово" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: /Пир:/ })).not.toBeInTheDocument());
   const row = peerRow(editor, "newpeer");
   expect(within(row).getByRole("button", { name: "QR" })).toBeDisabled();
@@ -318,7 +318,7 @@ it("criterion_7_nested_cancel_discards_changes_nested_save_only_updates_outer_dr
   peer = screen.getByRole("dialog", { name: "Пир: phone" });
   expect(within(peer).getByLabelText("AllowedIPs пира")).toHaveValue("10.66.66.2/32");
   fill(peer, "AllowedIPs пира", "10.9.0.2/32");
-  await userEvent.click(within(peer).getByRole("button", { name: "Сохранить" }));
+  await userEvent.click(within(peer).getByRole("button", { name: "Готово" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Пир: phone" })).not.toBeInTheDocument());
   expect(calls(fetch, "/api/draft")).toHaveLength(0);
   await userEvent.click(within(editor).getByRole("button", { name: "Отмена" }));
@@ -335,7 +335,7 @@ it("criterion_7_nested_save_preserves_other_peers_and_redacted_secrets_on_outer_
   await userEvent.click(within(peerRow(editor, "phone")).getByRole("button", { name: "Изменить" }));
   const peer = screen.getByRole("dialog", { name: "Пир: phone" });
   fill(peer, "AllowedIPs пира", "10.9.0.2/32");
-  await userEvent.click(within(peer).getByRole("button", { name: "Сохранить" }));
+  await userEvent.click(within(peer).getByRole("button", { name: "Готово" }));
   await userEvent.click(within(editor).getByRole("button", { name: "Сохранить" }));
   await waitFor(() => expect(calls(fetch, "/api/draft")).toHaveLength(1));
   expect(saved(fetch).tunnels[0].peers).toEqual([{ ...phone, allowed_ips: ["10.9.0.2/32"] }, laptop]);
@@ -354,7 +354,7 @@ it("criterion_7_peer_keygen_and_psk_replace_only_selected_peer_on_nested_save", 
   await userEvent.click(within(peer).getByRole("button", { name: "Сгенерировать PSK" }));
   await waitFor(() => expect(within(peer).getByLabelText("Preshared key")).toHaveValue("replacement-psk"));
   expect(fetch).toHaveBeenCalledWith("/api/keygen/peer", expect.objectContaining({ method: "POST", body: "{}" }));
-  await userEvent.click(within(peer).getByRole("button", { name: "Сохранить" }));
+  await userEvent.click(within(peer).getByRole("button", { name: "Готово" }));
   await userEvent.click(within(editor).getByRole("button", { name: "Сохранить" }));
   await waitFor(() => expect(calls(fetch, "/api/draft")).toHaveLength(1));
   expect(saved(fetch).tunnels[0].peers).toEqual([
@@ -375,7 +375,7 @@ it("criterion_7_late_keygen_after_cancel_never_modifies_next_peer", async () => 
   const second = screen.getByRole("dialog", { name: "Пир: laptop" });
   await act(async () => { pending.resolve(json({ public_key: "late-key", private_key: "late-secret" })); });
   expect(within(second).getByLabelText("Публичный ключ пира")).toHaveValue("laptop-public");
-  await userEvent.click(within(second).getByRole("button", { name: "Сохранить" }));
+  await userEvent.click(within(second).getByRole("button", { name: "Готово" }));
   await userEvent.click(within(editor).getByRole("button", { name: "Сохранить" }));
   await waitFor(() => expect(calls(fetch, "/api/draft")).toHaveLength(1));
   expect(saved(fetch).tunnels[0].peers).toEqual([phone, laptop]);
@@ -393,7 +393,7 @@ it("criterion_7_delete_confirmation_only_affects_outer_draft_after_outer_save", 
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Удалить пира?" })).not.toBeInTheDocument());
   expect(within(peer).getByLabelText("Публичный ключ пира")).toHaveValue("phone-public");
   await userEvent.click(within(peer).getByRole("button", { name: /Удалить пира phone/ }));
-  await userEvent.click(within(screen.getByRole("dialog", { name: /Удалить пира/ })).getByRole("button", { name: "Удалить из черновика" }));
+  await userEvent.click(within(screen.getByRole("dialog", { name: /Удалить пира/ })).getByRole("button", { name: "Удалить пир" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Пир: phone" })).not.toBeInTheDocument());
   expect(within(editor).queryByText("phone")).not.toBeInTheDocument();
   expect(calls(fetch, "/api/draft")).toHaveLength(0);
@@ -602,10 +602,73 @@ it("client_default_route_is_opt_in_saved_and_reloaded_without_changing_allowed_i
   expect(secondSave.tunnels[0]).toMatchObject({ default_route: false, allowed_ips: ["0.0.0.0/0", "::/0"] });
 });
 
-it("criterion_13_peer_tab_states_that_a_peer_goes_live_without_an_apply", async () => {
+it("nested_peer_form_is_local_and_named_gotovo", async () => {
   const fetch = await mount();
   const editor = await openPeers();
-  expect(within(editor).getByText(/применяются на работающем туннеле сразу при сохранении/)).toBeVisible();
-  expect(within(editor).getByText(/только после применения/)).toBeVisible();
+  await userEvent.click(within(peerRow(editor, "phone")).getByRole("button", { name: "Изменить" }));
+  const peer = screen.getByRole("dialog", { name: "Пир: phone" });
+  expect(within(peer).getByText(/только в этой форме/)).toBeVisible();
+  expect(within(peer).getByText(/весь выбранный серверный туннель, а не только этот пир/)).toBeVisible();
+  expect(within(peer).getByRole("button", { name: "Готово" })).toBeVisible();
+  expect(within(peer).queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
+  fill(peer, "AllowedIPs пира", "10.9.0.2/32");
+  await userEvent.click(within(peer).getByRole("button", { name: "Готово" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: /Пир:/ })).not.toBeInTheDocument());
   expect(calls(fetch, "/api/draft")).toHaveLength(0);
+  expect(within(editor).getByText("phone")).toBeVisible();
+});
+
+it("peer_sync_success_is_reported_as_applied_and_scoped_to_the_open_tunnel", async () => {
+  const fetch = await mount(config(), () => json({}), {
+    id: 2, status: "draft", configuration: config(),
+    peer_sync: { tunnel: "vpn", status: "applied", added: 1, removed: 0, unchanged: 1 },
+  });
+  const editor = await openPeers();
+  await userEvent.click(within(peerRow(editor, "phone")).getByRole("button", { name: "Изменить" }));
+  const peer = screen.getByRole("dialog", { name: "Пир: phone" });
+  fill(peer, "AllowedIPs пира", "10.9.0.2/32");
+  await userEvent.click(within(peer).getByRole("button", { name: "Готово" }));
+  await userEvent.click(within(editor).getByRole("button", { name: "Сохранить" }));
+  await waitFor(() => expect(calls(fetch, "/api/draft")).toHaveLength(1));
+  const body = JSON.parse(String(calls(fetch, "/api/draft")[0]?.[1]?.body));
+  expect(body.peer_sync_tunnel).toBe("vpn");
+  expect(await screen.findByText(/Применено на работающем туннеле/)).toBeVisible();
+    expect(screen.getByText(/добавлено 1/)).toBeVisible();
+  expect(document.body.textContent).not.toMatch(/черновик/i);
+});
+
+it("peer_sync_failure_is_never_shown_as_applied", async () => {
+  const fetch = await mount(config(), () => json({}), {
+    id: 2, status: "draft", configuration: config(),
+    peer_sync: { tunnel: "vpn", status: "skipped", code: "tunnel.not_applied" },
+  });
+  const editor = await openPeers();
+  await userEvent.click(within(peerRow(editor, "phone")).getByRole("button", { name: "Изменить" }));
+  const peer = screen.getByRole("dialog", { name: "Пир: phone" });
+  fill(peer, "AllowedIPs пира", "10.9.0.2/32");
+  await userEvent.click(within(peer).getByRole("button", { name: "Готово" }));
+  await userEvent.click(within(editor).getByRole("button", { name: "Сохранить" }));
+  await waitFor(() => expect(calls(fetch, "/api/draft")).toHaveLength(1));
+  expect(await screen.findByText(/Не удалось применить пиры/)).toBeVisible();
+  expect(screen.getByText(/Туннель ещё не применён/)).toBeVisible();
+  expect(screen.queryByText(/Применено на работающем туннеле/)).not.toBeInTheDocument();
+  expect(document.body.textContent).not.toMatch(/черновик/i);
+});
+
+it("peer_sync_without_a_reported_result_is_unknown_and_hot_edit_is_not_persistent", async () => {
+  await mount();
+  const editor = await openPeers();
+  expect(within(editor).getByText(/Результат применения пиров неизвестен/)).toBeVisible();
+  expect(within(editor).getByText(/после перезагрузки или отката/)).toBeVisible();
+  expect(document.body.textContent).not.toMatch(/черновик/i);
+});
+
+it("saving_tunnel_settings_does_not_scope_peer_hot_sync", async () => {
+  const fetch = await mount();
+  const editor = await openServer();
+  fill(editor, "Порт", "51821");
+  await userEvent.click(within(editor).getByRole("button", { name: "Сохранить" }));
+  await waitFor(() => expect(calls(fetch, "/api/draft")).toHaveLength(1));
+  const body = JSON.parse(String(calls(fetch, "/api/draft")[0]?.[1]?.body));
+  expect(body.peer_sync_tunnel).toBeUndefined();
 });

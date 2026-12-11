@@ -25,7 +25,7 @@ export interface DraftEditor<T> {
 
 /**
  * The single draft lifecycle shared by every editor page: local working copy,
- * save-on-commit, the `Черновик vN сохранён` notice, error retention and exit.
+ * save-on-commit, the shared save notice, error retention and exit.
  */
 export function useDraftEditor<T>(): DraftEditor<T> {
   const { version, saveDraft, setNotice } = useConfiguration();
@@ -47,8 +47,8 @@ export function useDraftEditor<T>(): DraftEditor<T> {
       setSaving(true);
       setError(null);
       try {
-        const saved = await saveDraft(commit(current));
-        setNotice(`Черновик v${saved.id} сохранён`);
+        await saveDraft(commit(current));
+        setNotice("Изменения сохранены. Примените их после проверки.");
         setValue(null);
       } catch (err) {
         setError(err);

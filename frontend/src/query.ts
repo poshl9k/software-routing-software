@@ -20,6 +20,7 @@ export function makeQueryClient() {
 /** Central query-key factory; keeps keys collision-free as reads migrate. */
 export const queryKeys = {
   dhcpLeases: (term: string) => ["dhcp", "leases", term] as const,
+  dhcpNotes: () => ["dhcp", "notes"] as const,
   rulesCounters: () => ["diag", "rules-counters"] as const,
   diff: (before: number | null, after: number | null) =>
     ["diff", before, after] as const,

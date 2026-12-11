@@ -45,16 +45,20 @@ import {
 } from "./state";
 import { useApplyStatus } from "./hooks/useApplyStatus";
 import { ApplyStatusRail, type ApplyStatusRailProps } from "./components/ApplyStatusRail";
-import { ConfirmDialog } from "./components/ConfirmDialog";
 import { Badge } from "./components/Badge";
 import { ErrorNotice } from "./components/ErrorNotice";
 import { Icon, type IconName } from "./components/Icon";
 import { InfoNote } from "./components/InfoNote";
 
-function ApplyTopButton({ checking }: { checking: boolean }) {
+/**
+ * Lifecycle affordance only. It never applies configuration: the single apply
+ * command lives on the review screen, behind the review's confirmation dialog.
+ * A pending apply can still be confirmed here so an operator is not forced to
+ * navigate while the rollback window is running.
+ */
+function ApplyTopButton() {
   const { uncertain, busy } = useRouterState();
-  const { draft, confirmed, preferences, timeoutValid, pending, active, seconds, command } = useApplyCommands();
-  const [confirmOpen, setConfirmOpen] = useState(false);
+  const { pending, active, seconds, command } = useApplyCommands();
   const mmss =
     seconds === null
       ? null
@@ -66,7 +70,7 @@ function ApplyTopButton({ checking }: { checking: boolean }) {
           <Button
             variant="contained"
             color="success"
-            disabled={busy || checking || uncertain || seconds === 0 || seconds === null}
+            disabled={busy || uncertain || seconds === 0 || seconds === null}
             onClick={() => void command("confirm")}
           >
             Подтвердить{mmss ? ` · ${mmss}` : ""}
@@ -79,7 +83,7 @@ function ApplyTopButton({ checking }: { checking: boolean }) {
       <Tooltip
         title={
           uncertain
-            ? "Результат последней команды неизвестен; проверьте состояние на странице «Применение»"
+            ? "Не удалось проверить состояние. Проверьте его на странице «Применение»"
             : "Команда выполняется; подробности на странице «Применение»"
         }
       >
@@ -88,30 +92,7 @@ function ApplyTopButton({ checking }: { checking: boolean }) {
         </span>
       </Tooltip>
     );
-  if (!draft) return null;
-  return (
-    <>
-      <Button variant="contained" disabled={busy || checking || !timeoutValid} onClick={() => { if (!preferences.safe) { void command("apply", draft.id); } else { setConfirmOpen(true); }}}>
-        Применить
-      </Button>
-      <ConfirmDialog
-        open={confirmOpen}
-        title={`Применить изменения?`}
-        body={!confirmed
-          ? "Стабильной версии нет: это первое применение, откатывать будет некуда"
-          : preferences.safe
-            ? `Через ${preferences.timeout} с потребуется подтверждение, иначе автоматический откат к стабильной версии`
-            : "Безопасный режим отключён: автоматического отката не будет"}
-        confirmLabel="Применить"
-        cancelLabel="Отмена"
-        onCancel={() => setConfirmOpen(false)}
-        onConfirm={() => {
-          setConfirmOpen(false);
-          void command("apply", draft.id);
-        }}
-      />
-    </>
-  );
+  return null;
 }
 type NavigationItem = { to: string; label: string; icon: IconName };
 export const navigation: { group: string; items: NavigationItem[] }[] = [
@@ -182,7 +163,7 @@ function Layout() {
     : pending ? { state: "pending", seconds }
     : active ? { state: "running" }
     : applyError || state?.status === "failed" || state?.status === "rollback_failed" || state?.status === "rolled_back"
-      ? { state: "error" }
+      ? { state: "error", message: applyError instanceof Error && applyError.message ? applyError.message : "Не удалось проверить состояние" }
       : draft ? { state: "draft" }
       : confirmed ? { state: "applied" }
       : { state: "uncertain" };
@@ -248,7 +229,7 @@ function Layout() {
           <Badge tone={product ? "blue" : "amber"}>{productLabel}</Badge>
           {!noConfiguration && version && (
             <Badge tone={version.status === "draft" ? "amber" : "green"}>
-              {version.status === "draft" ? "черновик" : "подтверждена"}
+              {version.status === "draft" ? "изменения не применены" : "применено"}
             </Badge>
           )}
           <TextField
@@ -257,7 +238,7 @@ function Layout() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
-          <Button className="mobile-status" component={Link} to="/apply" variant="outlined" aria-label={`Конфигурация: ${rail.state === "pending" ? "ожидается подтверждение" : rail.state === "running" ? "применение выполняется" : rail.state === "draft" ? "черновик" : rail.state === "applied" ? "подтверждена" : rail.state === "error" ? "ошибка применения" : "состояние неизвестно"}. Открыть применение`}>
+          <Button className="mobile-status" component={Link} to="/apply" variant="outlined" aria-label={`Конфигурация: ${rail.state === "pending" ? "ожидается подтверждение" : rail.state === "running" ? "применение выполняется" : rail.state === "draft" ? "изменения ожидают применения" : rail.state === "applied" ? "применено" : rail.state === "error" ? "ошибка применения" : "не удалось проверить состояние"}. Открыть проверку`}>
             Конфигурация{rail.state === "pending" ? " · подтвердить" : rail.state === "error" ? " · ошибка" : ""}
           </Button>
           {user ? (
@@ -283,7 +264,7 @@ function Layout() {
         </header>
         {!noConfiguration && user?.role === "admin" && (
           <Box className="page-actions">
-            <ApplyTopButton checking={checking} />
+            <ApplyTopButton />
             <Button component={Link} to="/apply" variant="outlined">Проверить изменения</Button>
           </Box>
         )}

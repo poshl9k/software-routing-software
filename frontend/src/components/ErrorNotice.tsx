@@ -3,11 +3,16 @@ import { Link } from "react-router-dom";
 import { ApiError } from "../api";
 
 /** Inline error surface for a handled async failure. */
+export const fallbackErrorText =
+  "Не удалось выполнить действие. Причина неизвестна; попробуйте ещё раз.";
+
 export function ErrorNotice({ error }: { error: unknown }) {
   if (!error) return null;
+  const message =
+    error instanceof Error && error.message ? error.message : fallbackErrorText;
   return (
     <Alert severity="error">
-      {error instanceof Error ? error.message : "Ошибка"}
+      {message}
       {error instanceof ApiError && (
         <>
           {error.code !== error.message && (

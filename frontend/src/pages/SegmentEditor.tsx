@@ -164,8 +164,8 @@ export function SegmentEditor({ configuration, group, disabled, onClose }: {
     setSaving(true);
     setError(null);
     try {
-      const saved = await saveDraft({ ...configuration, routing_rules: merged });
-      setNotice(`Сегмент сохранён в черновике v${saved.id}`);
+      await saveDraft({ ...configuration, routing_rules: merged });
+      setNotice("Изменения сохранены. Примените их после проверки.");
       editor.cancel();
       onClose();
     } catch (err) {

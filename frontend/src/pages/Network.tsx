@@ -78,15 +78,15 @@ function StaticRoutes({ configuration: c }: { configuration: ReturnType<typeof u
   return <>
     <ErrorNotice error={editor.error} />
     <Card title="Статические маршруты" action={<Button onClick={add}>Добавить маршрут</Button>}>
-      {!routes.length ? <EmptyState>Статических маршрутов нет. Добавьте маршрут в черновик.</EmptyState> :
+      {!routes.length ? <EmptyState>Статических маршрутов нет. Добавьте маршрут в настройки.</EmptyState> :
         <DataTable heads={["Куда", "Через шлюз", "Интерфейс", "Метрика", "Состояние", "Действия"]}
           rows={routes.map((r, index) => [
             r.destination || "Не указано", r.gateway || "Напрямую", r.interface || "Не выбран", r.metric,
-            <Badge tone={r.enabled ? "blue" : "amber"}>{r.enabled ? "Включён в черновике" : "Выключен"}</Badge>,
+            <Badge tone={r.enabled ? "blue" : "amber"}>{r.enabled ? "Включён в настройках" : "Выключен"}</Badge>,
             <><Button onClick={() => open(index)} aria-label={`Редактировать маршрут ${r.destination || index + 1}`}>Изменить</Button>
               <DeleteButton label={`Удалить маршрут ${r.destination || index + 1}`} onClick={() => setDeleteIndex(index)} /></>,
           ])} />}
-      <InfoNote>Это настройки черновика, не состояние таблицы маршрутизации на устройстве. Сохранение не применяет изменения.</InfoNote>
+      <InfoNote>Это сохранённые настройки, не состояние таблицы маршрутизации на устройстве. Сохранение не применяет изменения.</InfoNote>
     </Card>
     {editor.isEdit && <Card title={selected ? "Редактирование маршрута" : "Изменения маршрутов"}>
       {selected && <FormGrid>
@@ -107,7 +107,7 @@ function StaticRoutes({ configuration: c }: { configuration: ReturnType<typeof u
       <EditorFooter saving={editor.saving} valid={valid} cancel={cancel} save={() => void save()} />
     </Card>}
     <ConfirmDialog open={deleteIndex !== null} title="Удалить маршрут?"
-      body={`Маршрут ${deleteIndex === null ? "" : routes[deleteIndex]?.destination || "без назначения"} будет удалён из черновика после сохранения.`}
+      body={`Маршрут ${deleteIndex === null ? "" : routes[deleteIndex]?.destination || "без назначения"} будет удалён из настроек после сохранения.`}
       confirmLabel="Удалить" cancelLabel="Отмена" danger
       onConfirm={() => {
         if (deleteIndex !== null) {
@@ -156,7 +156,6 @@ export default function Network() {
   const physicalNics = allRealNics.filter((i) => i.kind === "physical");
 
   const rows: Editable[] = editor.value ?? c.interfaces.map((i) => ({ ...i, key: i.name }));
-  const isEditMode = editor.isEdit;
   const selected = rows.find((i) => i.key === selectedKey) ?? null;
   const ipvlanSupported = hostProfile.data?.ipvlan === true;
   // Keep an already stored IPVLAN visible so it can be removed, but never
@@ -179,7 +178,7 @@ export default function Network() {
   const usedByOtherRows = (i: Editable) =>
     new Set(rows.filter((r) => r.key !== i.key && r.name).map((r) => r.name));
 
-  // Текст опции: имя плюс описание из строки черновика.
+  // Текст опции: имя плюс описание из строки конфигурации.
   const optLabel = (name: string) => {
     const description = rows.find((r) => r.name === name)?.description?.trim();
     return description ? `${name} — ${description}` : name;
@@ -318,7 +317,7 @@ export default function Network() {
     if (i.name && !allRealNics.some((p) => p.name === i.name))
       options.push({
         value: i.name,
-        label: `${optLabel(i.name)} (${i.type === "physical" ? "нет в ОС" : "в черновике"})`,
+        label: `${optLabel(i.name)} (${i.type === "physical" ? "нет в ОС" : "в конфигурации"})`,
         disabled: i.type === "physical",
       });
     for (const p of allRealNics.filter((p) => !usedByOtherRows(i).has(p.name)))
@@ -363,7 +362,7 @@ export default function Network() {
                 </>,
                 <Badge tone={!i.zone ? "amber" : i.zone === "wan" ? "red" : "blue"}>{i.zone === "wan" ? "Интернет (WAN)" : i.zone === "lan" ? "Домашняя сеть (LAN)" : i.zone ? i.zone.toUpperCase() : "Не назначен"}</Badge>,
                 i.addressing === "pppoe" ? <InlineStatus tone="unknown" text="PPPoE: состояние подключения недоступно" /> : i.addressing === "dhcp" ? <InlineStatus tone={hostAddresses.isPending || hostAddresses.isError ? "unknown" : live.length ? "green" : "amber"} text={hostAddresses.isPending ? "DHCP: загрузка" : hostAddresses.isError ? "DHCP: данные недоступны" : live.length ? `DHCP: ${live.join(", ")}` : "DHCP: адрес не получен"} /> : i.addresses.join(", ") || "Адрес не задан",
-                <Badge tone={version?.status === "draft" || isEditMode ? "amber" : version ? "blue" : "amber"}>{version?.status === "draft" || isEditMode ? "Черновик" : version ? "Применено" : "Статус неизвестен"}</Badge>,
+                <Badge tone={version?.status === "draft" ? "amber" : version ? "blue" : "amber"}>{version?.status === "draft" ? "Ожидает применения" : version ? "Применено" : "Статус неизвестен"}</Badge>,
                 hostInterfaces.isPending ? <InlineStatus tone="unknown" text="Состояние хоста: загрузка" /> : hostInterfaces.isError || !host ? <InlineStatus tone="unknown" text="Состояние хоста недоступно" /> : host.kind !== "physical" ? <InlineStatus tone="unknown" text={`Состояние ${host.operstate}; данные о кабеле недоступны`} /> : <InlineStatus tone={host.operstate === "UP" ? "green" : host.operstate === "DOWN" ? "red" : "unknown"} text={`Кабель: ${host.operstate === "UP" ? "подключён" : host.operstate === "DOWN" ? "отключён" : host.operstate}`} />,
               ] };
             })} />}
@@ -387,7 +386,7 @@ export default function Network() {
               </FormGrid></PageSection>
               <PageSection title="Роль"><FormGrid>
                 <Select label="Роль / зона" value={selected.zone ?? ""} placeholder={{label:"Не назначен — транзит запрещён"}} options={ZONES.map((z) => ({value:z,label:z === "wan" ? "Интернет (WAN)" : z === "lan" ? "Домашняя сеть (LAN)" : z.toUpperCase()}))} onChange={(v) => setField(selected.key,{zone:v || null, ...(selected.addressing === "pppoe" && v !== "wan" ? {addressing:"static",pppoe_username:undefined,pppoe_password:undefined} : {})})} />
-                <FormWide><InfoNote>Без зоны транзит запрещён. Изменения вступят в силу только после применения черновика.</InfoNote></FormWide>
+                <FormWide><InfoNote>Без зоны транзит запрещён. Изменения вступят в силу только после применения.</InfoNote></FormWide>
               </FormGrid></PageSection>
               <PageSection title="Адресация"><FormGrid>
                 <Select label="Режим адресации" value={selected.addressing} options={[{value:"static",label:"Статический IP"},{value:"dhcp",label:"DHCP"},...(selected.type === "physical" && selected.zone === "wan" ? [{value:"pppoe",label:"PPPoE"}] : [])]} onChange={(v) => setField(selected.key,v === "pppoe" ? {addressing:"pppoe",addresses:[],parent:null,members:[]} : v === "dhcp" ? {addressing:"dhcp",addresses:[],pppoe_username:undefined,pppoe_password:undefined} : {addressing:"static",pppoe_username:undefined,pppoe_password:undefined})} />
@@ -399,8 +398,8 @@ export default function Network() {
                   {selected.addressing === "static" && selected.addresses.length > 0 && <DeleteButton label={`Удалить адрес ${selected.name || "интерфейса"}`} onClick={() => setField(selected.key,{addresses:selected.addresses.slice(1)})} />}
                 </FormActions>}
                 {selected.addressing === "static" && <FormWide>{selected.addresses.slice(1).map((address,index) => <FormActions key={index}><Field ariaLabel={`Дополнительный адрес ${index + 1} (CIDR)`} value={address} valid={address.includes("/") && addressValid(address) && staticAddresses.filter((a) => a === address.trim().toLowerCase()).length === 1} hint="Укажите уникальный IP/CIDR" onChange={(v) => setField(selected.key,{addresses:selected.addresses.map((a,n) => n === index + 1 ? v : a)})} /><DeleteButton label={`Удалить дополнительный адрес ${index + 1}`} onClick={() => setField(selected.key,{addresses:selected.addresses.filter((_,n) => n !== index + 1)})} /></FormActions>)}<Button onClick={() => setField(selected.key,{addresses:[...(selected.addresses.length ? selected.addresses : [""]),""]})}>Добавить адрес</Button></FormWide>}
-                {selected.addressing === "static" && !selected.addresses.length && c.dns.interfaces.includes(selected.name) && <FormWide><InfoNote>Этот интерфейс указан слушателем DNS. Чтобы оставить его без адреса, сначала уберите его из «DNS → Интерфейсы» — иначе черновик будет отклонён.</InfoNote></FormWide>}
-                <FormWide><InfoNote>{selected.addressing === "dhcp" ? hostAddresses.isPending ? "Полученный адрес: загрузка…" : hostAddresses.isError ? "Полученный адрес: состояние недоступно" : `Полученный адрес: ${(liveAddresses[selected.name] ?? []).join(", ") || "адрес не получен"}` : selected.addressing === "pppoe" ? "PPPoE: запуск подключения после применения черновика." : "Статические адреса показаны из конфигурации."}</InfoNote></FormWide>
+                {selected.addressing === "static" && !selected.addresses.length && c.dns.interfaces.includes(selected.name) && <FormWide><InfoNote>Этот интерфейс указан слушателем DNS. Чтобы оставить его без адреса, сначала уберите его из «DNS → Интерфейсы» — иначе изменения будут отклонены.</InfoNote></FormWide>}
+                <FormWide><InfoNote>{selected.addressing === "dhcp" ? hostAddresses.isPending ? "Полученный адрес: загрузка…" : hostAddresses.isError ? "Полученный адрес: состояние недоступно" : `Полученный адрес: ${(liveAddresses[selected.name] ?? []).join(", ") || "адрес не получен"}` : selected.addressing === "pppoe" ? "PPPoE: запуск подключения после применения." : "Статические адреса показаны из конфигурации."}</InfoNote></FormWide>
               </FormGrid></PageSection>
               <PageSection title="Тип и подключение"><FormGrid>
                 <Select label="Тип" value={selected.type} options={[{value:"physical",label:"Физический"},{value:"bridge",label:"Мост"},{value:"vlan",label:"VLAN"},...(showIpvlan ? [{value:"virtualip",label:"Виртуальный IP (IPVLAN L2)"}] : []),{value:"virtualmac",label:"Виртуальный IP (MACVLAN bridge)"}]} onChange={(v) => setField(selected.key,{type:v as Interface["type"], ...(selected.addressing === "pppoe" && v !== "physical" ? {addressing:"static",pppoe_username:undefined,pppoe_password:undefined} : {})})} />
@@ -425,10 +424,10 @@ export default function Network() {
             <FormWide><FormActions><Button onClick={() => setVirtualOpen(false)}>Отмена</Button><Button variant="contained" disabled={(virtualType === "vlan" || virtualType === "virtualip" || virtualType === "virtualmac") && !physicalNics.some((p) => p.name === virtualParent)} onClick={() => { setVirtualOpen(false); addVirtual(virtualType, (virtualType === "vlan" || virtualType === "virtualip" || virtualType === "virtualmac") ? virtualParent : null); }}>Создать</Button></FormActions></FormWide>
           </FormGrid></DialogContent>
         </Dialog>
-        {draftDirty && version?.status === "draft" && <p className="sub">Черновик изменён и ожидает применения (экран «Применение»).</p>}
+        {draftDirty && version?.status === "draft" && <p className="sub">Изменения сохранены и ожидают применения (экран «Применение»).</p>}
         <QuickConnectDialog open={quickOpen} onClose={() => setQuickOpen(false)} onAdd={addQuick}
           ports={allRealNics} existing={rows} loading={hostInterfaces.isPending} unavailable={hostInterfaces.isError} />
-        <ConfirmDialog open={deleteKey !== null} title="Удалить интерфейс?" body={`Интерфейс ${rows.find((i) => i.key === deleteKey)?.name || "без имени"} будет удалён из черновика. Проверьте зависимости и доступ к панели перед применением.`} confirmLabel="Удалить" cancelLabel="Отмена" danger onConfirm={() => {const target=rows.find((i) => i.key === deleteKey);if(target)void removeRow(target);else setDeleteKey(null);}} onCancel={() => setDeleteKey(null)} />
+        <ConfirmDialog open={deleteKey !== null} title="Удалить интерфейс?" body={`Интерфейс ${rows.find((i) => i.key === deleteKey)?.name || "без имени"} будет удалён из настроек. Проверьте зависимости и доступ к панели перед применением.`} confirmLabel="Удалить" cancelLabel="Отмена" danger onConfirm={() => {const target=rows.find((i) => i.key === deleteKey);if(target)void removeRow(target);else setDeleteKey(null);}} onCancel={() => setDeleteKey(null)} />
       </>}
 
       {knownTab === "wan" && (

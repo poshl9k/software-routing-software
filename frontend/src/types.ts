@@ -525,6 +525,17 @@ export interface ConfigurationVersion {
   status: "draft" | "confirmed";
   configuration: Configuration;
   created_at?: string | null;
+  /** Transient hot-sync feedback from the save response, never a stored setting. */
+  peer_sync?: PeerSyncOutcome;
+}
+/** Redacted outcome of a scoped WG/AWG peer hot-sync on a running tunnel. */
+export interface PeerSyncOutcome {
+  tunnel: string;
+  status: "applied" | "skipped" | "unchanged" | "unknown";
+  code?: string;
+  added?: number;
+  removed?: number;
+  unchanged?: number;
 }
 export interface DiffChange {
   op: "add" | "remove" | "replace";

@@ -206,31 +206,31 @@ export default function Maintenance() {
     <PageTabs values={tabs} value={tab} change={(value) => setParams(value === 0 ? {} : { tab: tabKeys[value] })} />
     <ErrorNotice error={error} />{notice && <Alert severity="success">{notice}</Alert>}
     {tab === 0 && <Card title="Резервная копия">
-      <Alert severity="info">Импорт создаёт черновик, не применяет конфигурацию. Из архива берётся только последняя версия. Новые парольные архивы перешифровываются для этого хоста; старым архивам нужен прежний ключ.</Alert>
-      {versions.some(v => v.status === "draft") && <Alert severity="warning">Перед импортом сбросьте текущий черновик на странице «Применение».</Alert>}
+      <Alert severity="info">Импорт подготавливает изменения, но не применяет конфигурацию. Из архива берётся только последняя версия. Новые парольные архивы перешифровываются для этого хоста; старым архивам нужен прежний ключ.</Alert>
+      {versions.some(v => v.status === "draft") && <Alert severity="warning">Перед импортом отмените текущие неприменённые изменения на странице «Применение».</Alert>}
       <FormControlLabel control={<Checkbox checked={secrets} onChange={e => setSecrets(e.target.checked)} />} label="Включая секреты" />
       {secrets && <Field label="Пароль шифрования" type="password" value={password} onChange={setPassword} fullWidth={false} />}
       <div className="footer-actions"><Button disabled={!admin || busy || (secrets && !password)} onClick={() => void perform(async () => { const b = await api.backupExport(secrets, secrets ? password : undefined); download(new Blob([JSON.stringify(b, null, 2)], { type: "application/json" }), "vs-router-backup.json"); })}>Экспорт</Button>
         <Button component="label" disabled={!admin || busy}>Выбрать файл импорта<input hidden disabled={!admin || busy} type="file" accept="application/json,.json" onChange={e => void restoreFile(e.target.files?.[0])} /></Button></div>
       {backup && <>
-        <InfoNote>Проверьте архив перед созданием черновика. Восстановится последняя конфигурация; история и пользователи этого хоста не заменяются.</InfoNote>
+        <InfoNote>Проверьте архив перед подготовкой восстановления. Восстановится последняя конфигурация; история и пользователи этого хоста не заменяются.</InfoNote>
         <DataTable heads={["Из архива", "Что произойдёт"]} rows={[
           ["Схема", backup.schema_version],
-          ["Версии конфигурации", `${backup.versions.length}: последняя → черновик, остальные (${backup.versions.length - 1}) → пропущены`],
+          ["Версии конфигурации", `${backup.versions.length}: последняя → подготовленные изменения, остальные (${backup.versions.length - 1}) → пропущены`],
           ["Пользователи", `${backup.users.length}: пропущены, учётные записи хоста сохраняются`],
           ["Секреты", protectedArchive ? "Пароль обязателен; восстановление проверит и перешифрует секреты" : "Без пароля архива: записи без нужных секретов будут пропущены"],
         ]} />
         {missingSecrets && <InfoNote severity="warning">В последней конфигурации есть записи без обязательных секретов. Туннели, DDNS и сайты с ручными сертификатами без секретов будут пропущены.</InfoNote>}
         {protectedArchive && <Field label="Пароль архива" type="password" value={restorePassword} onChange={setRestorePassword} fullWidth={false} />}
-        <Alert severity="warning">Если в архиве нет секретов, туннели, DDNS и сайты с ручными сертификатами могут быть пропущены. Проверьте черновик перед применением.</Alert>
+        <Alert severity="warning">Если в архиве нет секретов, туннели, DDNS и сайты с ручными сертификатами могут быть пропущены. Проверьте изменения перед применением.</Alert>
         <FormControlLabel control={<Checkbox checked={allowPartial} onChange={e => setAllowPartial(e.target.checked)} />} label="Разрешить пропуск записей без секретов" />
         <Button disabled={!admin || busy || restored || (protectedArchive && !restorePassword) || versions.some(v => v.status === "draft")} onClick={() => void perform(async () => {
           const result = await api.backupRestore({ ...backup, allow_partial: allowPartial, ...(restorePassword ? { password: restorePassword } : {}) });
           setRestored(true);
           await refresh();
-          setNotice(`Создан черновик из последней версии; пропущено версий: ${result.skipped}. Примените его отдельно.`);
-        })}>Импортировать в черновик</Button>
-        {restored && <InfoNote>Черновик создан. Проверьте изменения перед применением. <Link to="/apply">Открыть применение</Link></InfoNote>}
+          setNotice(`Подготовлены изменения из последней версии; пропущено версий: ${result.skipped}. Проверьте и примените их отдельно.`);
+        })}>Подготовить восстановление</Button>
+        {restored && <InfoNote>Изменения подготовлены. Проверьте их перед применением. <Link to="/apply">Проверить изменения</Link></InfoNote>}
       </>}
     </Card>}
     {tab === 1 && <>

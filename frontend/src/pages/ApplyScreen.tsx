@@ -13,6 +13,7 @@ import { useApplyCommands, statusLabels, useRouterState } from "../state";
 import { useApplyStatus } from "../hooks/useApplyStatus";
 import { Badge } from "../components/Badge";
 import { Card } from "../components/Card";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { DataTable } from "../components/DataTable";
 import { DiffReview } from "../components/DiffReview";
 import { ErrorNotice } from "../components/ErrorNotice";
@@ -64,7 +65,7 @@ const reasonTexts: Record<string, string> = {
   // marker, which the installer fixes and the panel cannot change. The
   // operator's action is on the host, not in the draft.
   "configuration.profile_mismatch":
-    "черновик сохранён для другого продукта (router/panel), а хост помечен иначе — профиль задаётся установщиком и в панели не меняется, примените конфигурацию на подходящем хосте",
+    "конфигурация сохранена для другого продукта (router/panel), а хост помечен иначе. Профиль задаётся установщиком и в панели не меняется; примените конфигурацию на подходящем хосте",
   "profile.capability_mismatch":
     "профиль продукта на хосте противоречит его возможностям (наличие DHCP-сервера) — переустановите продукт, соответствующий машине",
   "profile.subscribers_not_supported":
@@ -119,6 +120,8 @@ export default function ApplyScreen() {
   } = useApplyCommands();
   const [selected, setSelected] = useState<number | "">("");
   const [statusRefresh, setStatusRefresh] = useState(0);
+  const [applyOpen, setApplyOpen] = useState(false);
+  const [discardOpen, setDiscardOpen] = useState(false);
   const { loading: statusLoading } = useApplyStatus({
     refreshToken: statusRefresh,
     clearErrorOnRefresh: true,
@@ -156,8 +159,8 @@ export default function ApplyScreen() {
       </Alert>
       {uncertain && (
         <Alert severity="warning">
-          Результат команды неизвестен. Проверьте состояние агента; повторное
-          применение заблокировано в этой вкладке.
+          Не удалось проверить состояние. Результат команды неизвестен.
+          Проверьте состояние агента; повторное применение заблокировано в этой вкладке.
         </Alert>
       )}
       {state && (
@@ -207,7 +210,7 @@ export default function ApplyScreen() {
       <Card title="Параметры применения">
         <div className="fields">
           <Select
-            label="Черновик"
+            label="Сохранённые изменения"
             value={shownDraft ? String(shownDraft.id) : ""}
             options={drafts.map((v) => ({
               value: String(v.id),
@@ -242,7 +245,7 @@ export default function ApplyScreen() {
             }
           />
         </div>
-        {!draft && <Alert severity="info">Нет черновика для применения.</Alert>}
+        {!draft && <Alert severity="info">Нет изменений для применения.</Alert>}
         {preferences.safe && !confirmed && (
           <Alert severity="warning">
             Безопасный режим требует ранее подтверждённой версии на агенте.
@@ -281,7 +284,7 @@ export default function ApplyScreen() {
           <DiffReview data={diffQuery.data} />
         ) : (
           <p className="sub">
-            Для diff нужны подтверждённая версия и черновик.
+            Для сравнения нужны применённая конфигурация и сохранённые изменения.
           </p>
         )}
       </Card>
@@ -306,7 +309,7 @@ export default function ApplyScreen() {
           }
           onClick={() => {
             if (shownDraft && (!confirmed || (diffQuery.isSuccess && !diffQuery.isFetching)))
-              void command("apply", shownDraft.id);
+              setApplyOpen(true);
           }}
         >
           {busy ? "Выполняется…" : "Применить"}
@@ -329,19 +332,47 @@ export default function ApplyScreen() {
         <Button
           color="error"
           disabled={busy || user?.role !== "admin" || !draft || !!active}
-          onClick={() => {
-            if (window.confirm("Сбросить черновик? Изменения будут потеряны."))
-              void discardDraft()
-                .then(() => setNotice("Черновик сброшен"))
-                .catch((err: unknown) => setApplyError(err));
-          }}
+          onClick={() => setDiscardOpen(true)}
         >
-          Сбросить черновик
+          Отменить неприменённые изменения
         </Button>
         <Button component={Link} to="/">
           Вернуться к обзору
         </Button>
       </div>
+      <ConfirmDialog
+        open={applyOpen}
+        title="Применить изменения?"
+        body={!confirmed
+          ? "Стабильной версии нет: это первое применение, откатывать будет некуда"
+          : preferences.safe
+            ? `Через ${preferences.timeout} с потребуется подтверждение, иначе автоматический откат к стабильной версии`
+            : "Безопасный режим отключён: автоматического отката не будет"}
+        confirmLabel="Применить"
+        cancelLabel="Отмена"
+        onCancel={() => setApplyOpen(false)}
+        onConfirm={() => {
+          setApplyOpen(false);
+          if (shownDraft && !busy && !uncertain && !active &&
+            (!confirmed || (diffQuery.isSuccess && !diffQuery.isFetching)))
+            void command("apply", shownDraft.id);
+        }}
+      />
+      <ConfirmDialog
+        open={discardOpen}
+        title="Отменить неприменённые изменения?"
+        body="Сохранённые изменения будут удалены из панели. На роутере ничего не изменится."
+        confirmLabel="Отменить изменения"
+        cancelLabel="Отмена"
+        danger
+        onCancel={() => setDiscardOpen(false)}
+        onConfirm={() => {
+          setDiscardOpen(false);
+          void discardDraft()
+            .then(() => setNotice("Неприменённые изменения отменены"))
+            .catch((err: unknown) => setApplyError(err));
+        }}
+      />
     </div>
   );
 }

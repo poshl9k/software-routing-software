@@ -450,7 +450,7 @@ it("shows empty-state prompts for every proxy collection and the rule-set list",
   const user = userEvent.setup();
   await screen.findByRole("tab", { name: "Прокси-выходы" });
   await openTab(user, "Прокси-выходы");
-  expect(screen.getByText(/TProxy настраивается отдельно и меняет трафик только после общего применения/)).toBeVisible();
+  expect(screen.getByText(/TProxy настраивается отдельно и меняет трафик только после применения/)).toBeVisible();
   expect(screen.getByText("Нет прокси-выходов")).toBeVisible();
   expect(screen.getByText("Нет групп")).toBeVisible();
   await user.click(screen.getByRole("tab", { name: "Подписки" }));
@@ -522,7 +522,7 @@ it("applies preview outbounds and selector group into enabled draft without appl
   await user.click(screen.getByRole("button", { name: "Изменить" }));
   await user.click(screen.getByRole("button", { name: "Просмотр" }));
   await screen.findAllByText("Узел Европа");
-  await user.click(screen.getByRole("button", { name: "Применить предложение" }));
+  await user.click(screen.getByRole("button", { name: "Добавить выбранное" }));
   await user.click(saveButton());
   await waitFor(() => expect(sentProxies(fetch).groups).toHaveLength(1));
   expect(sentProxies(fetch)).toMatchObject({ enabled: true, outbounds: [SUB_OUT], groups: [SUB_GROUP],
@@ -552,7 +552,7 @@ it("refresh shows diff and orphan warning without deleting anything", async () =
   const user = userEvent.setup();
   await openTab(user, "Прокси-выходы");
   await user.click(await screen.findByRole("tab", { name: "Подписки" }));
-  await user.click(screen.getByRole("button", { name: "Обновить сейчас" }));
+  await user.click(screen.getByRole("button", { name: "Проверить обновления" }));
   expect(await screen.findByText(/Изменения: добавлено 1, обновлено 0, без изменений 0, сирот 1/)).toBeVisible();
   expect(screen.getByText(/Пропущено: 1/)).toBeVisible();
   expect(screen.getByText(/не удаляются автоматически/)).toBeVisible();

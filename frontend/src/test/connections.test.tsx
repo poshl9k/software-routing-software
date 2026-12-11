@@ -243,7 +243,7 @@ it("selects client and protocol before keygen; saves one draft without opening W
   fill("Endpoint", "vpn.example.org:51820");
   fill("AllowedIPs", "0.0.0.0/0");
   fill("Публичный ключ сервера", "public");
-  expect(within(screen.getByRole("dialog", { name: /Туннель:/ })).getByText(/Сохранение создаёт только черновик/)).toBeVisible();
+  expect(within(screen.getByRole("dialog", { name: /Туннель:/ })).getByText(/Сохранение записывает настройки в панель/)).toBeVisible();
   await userEvent.click(save());
   await waitFor(() => expect(fetch.mock.calls.some(([p]) => p === "/api/draft")).toBe(true));
   expect(draft(fetch).tunnels[0]).toMatchObject({ name: "client", role: "client", protocol: "awg", open_port: false,
@@ -273,7 +273,7 @@ it("imports client conf with recognized fields, preserves Address and the presha
   expect(screen.getByText(/Address 10.9.8.7\/24/)).toBeVisible();
   expect(screen.getByText(/endpoint vpn.example.org:51820/)).toBeVisible();
   expect(screen.getByText(/PSK распознан/)).toBeVisible();
-  await userEvent.click(screen.getByRole("button", { name: "Добавить в черновик" }));
+  await userEvent.click(screen.getByRole("button", { name: "Добавить в настройки" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Импорт .conf" })).not.toBeInTheDocument());
   expect(screen.getByLabelText("Имя туннеля")).toHaveValue("tunnel1");
   expect(fetch.mock.calls.filter(([p]) => p === "/api/keygen/tunnel")).toHaveLength(0);
@@ -305,7 +305,7 @@ it("confirmation removes tunnel and auto interface only from draft", async () =>
   const dialog = screen.getByRole("dialog", { name: "Удалить туннель?" });
   expect(within(dialog).getByText(/ссылки на него/i)).toBeVisible();
   expect(fetch.mock.calls.filter(([p]) => p === "/api/draft")).toHaveLength(0);
-  await userEvent.click(within(dialog).getByRole("button", { name: "Удалить из черновика" }));
+  await userEvent.click(within(dialog).getByRole("button", { name: "Удалить из настроек" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Удалить туннель?" })).not.toBeInTheDocument());
   // Removing the last tunnel may close the editor dialog; save only if its footer is still mounted.
   if (screen.queryByRole("button", { name: "Сохранить" })) await userEvent.click(save());
@@ -333,7 +333,7 @@ it("removes a deleted tunnel's device and every reference that named it", async 
   await userEvent.click(screen.getByRole("button", { name: "Изменить" }));
   await userEvent.click(screen.getByRole("button", { name: "Удалить vpn" }));
   await userEvent.click(within(screen.getByRole("dialog", { name: "Удалить туннель?" }))
-    .getByRole("button", { name: "Удалить из черновика" }));
+    .getByRole("button", { name: "Удалить из настроек" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Удалить туннель?" })).not.toBeInTheDocument());
   if (screen.queryByRole("button", { name: "Сохранить" })) await userEvent.click(save());
   await waitFor(() => expect(fetch.mock.calls.some(([p]) => p === "/api/draft")).toBe(true));

@@ -18,6 +18,7 @@ from ..generators.wireguard import materialize_addresses
 from ..schema import Configuration, ConfigurationVersion
 from .auth import admin, get_db
 from .configuration import encrypt_inputs, redact
+from .dhcp_notes import notes_state, replace_notes
 from .errors import APIError
 from .versions import profile_default
 
@@ -121,6 +122,7 @@ def export_archive(include_secrets, password, db):
             data['configuration'] = _replace_markers(redact(data['configuration']))
         versions.append(data)
     return {'schema_version': 1, 'versions': versions,
+            'dhcp_notes': notes_state(db),
             'users': [{'username': u.username, 'role': u.role}
                       for u in db.scalars(select(UserRow))]}
 
@@ -173,6 +175,18 @@ def restore(body: dict = Body(), db: Session = Depends(get_db)):
         raise APIError(409, 'draft.exists')
     if partial and body.get('allow_partial') is not True:
         raise APIError(409, 'backup.partial_requires_confirmation')
+    # Notes are metadata outside the snapshots. A current archive carries them
+    # explicitly; an older one still has them inside the configuration, so
+    # seed the metadata row from there before the single commit below.
+    notes_payload = body.get('dhcp_notes')
+    if notes_payload is None:
+        notes_payload = {'notes': config.get('dhcp_client_notes', [])}
+    if not isinstance(notes_payload, dict):
+        raise APIError(400, 'backup.bad_payload')
+    try:
+        replace_notes(db, notes_payload.get('notes', []), notes_payload.get('revision', 0))
+    except ValueError:
+        raise APIError(400, 'backup.bad_payload') from None
     # Materialize the deterministic tunnel/peer addresses, as a draft save does.
     configuration = materialize_addresses(configuration)
     next_id = db.scalar(select(func.max(ConfigurationRow.id))) or 0

@@ -83,6 +83,24 @@ def test_fixed_services_are_probed_with_injected_executor():
     ]
 
 
+class TunnelExecutor(FakeExecutor):
+    """Per-device answers for the tunnel probes (`ip link`, `wg|awg show`)."""
+
+    def __init__(self, devices=None, **kwargs):
+        super().__init__(**kwargs)
+        self.devices = devices or {}
+
+    def run(self, argv, timeout):
+        self.calls.append((list(argv), timeout))
+        if argv[0] == 'ip' and argv[1:3] == ['link', 'show']:
+            present = self.devices.get(argv[-1], (False, False))[0]
+            return SimpleNamespace(returncode=0 if present else 1)
+        if argv[0] in ('wg', 'awg') and argv[1:2] == ['show']:
+            answers = self.devices.get(argv[-1], (False, False))[1]
+            return SimpleNamespace(returncode=0 if answers else 1)
+        return SimpleNamespace(returncode=self.codes.get(argv[-1], 0))
+
+
 def test_tunnels_come_only_from_installed_manifest():
     manifest = {
         'wg0': {'protocol': 'wg', 'file': 'wg0.conf', 'addresses': [], 'routes': []},
@@ -90,18 +108,49 @@ def test_tunnels_come_only_from_installed_manifest():
         'bad;touch /tmp/oops': {'protocol': 'wg'},
         'wg2': {'protocol': 'wg; systemctl stop caddy'},
     }
-    executor = FakeExecutor(codes={'vs-router-awg@awg1.service': 3})
+    executor = TunnelExecutor(codes={'vs-router-awg@awg1.service': 3})
     result = _status(ApplyEngine(executor=executor, filesystem=FakeFiles(manifest)), None)
     services = {item['name']: item for item in result['services']}
     assert services['tunnel:wg0']['state'] == 'running'
-    assert services['tunnel:awg1']['state'] == 'unknown'
+    # An inactive unit with no device is a tunnel that is not up — not an
+    # unknowable state: the device probe answers it.
+    assert services['tunnel:awg1']['state'] == 'stopped'
     assert set(services) == {'kea', 'unbound', 'caddy', 'tproxy', 'ddns',
                              'tunnel:wg0', 'tunnel:awg1'}
-    assert executor.calls[-2:] == [
+    assert executor.calls[-3:] == [
         (['systemctl', 'is-active', 'vs-router-awg@awg1.service'], 5),
+        (['ip', 'link', 'show', 'dev', 'awg1'], 5),
         (['systemctl', 'is-active', 'vs-router-wg@wg0.service'], 5),
     ]
     assert 'private_key' not in json.dumps(result)
+
+
+def test_kernel_tunnel_without_a_unit_reports_running_from_its_device():
+    """`configure_kernel` owns the link; no unit is ever active for it."""
+    manifest = {'tun0': {'protocol': 'wg', 'file': 'keen_home.conf',
+                         'addresses': ['10.66.73.1/24'], 'routes': []}}
+    executor = TunnelExecutor(codes={'vs-router-wg@tun0.service': 3},
+                              devices={'tun0': (True, True)})
+    result = _status(ApplyEngine(executor=executor, filesystem=FakeFiles(manifest)), None)
+    services = {item['name']: item for item in result['services']}
+    assert services['tunnel:tun0']['state'] == 'running'
+    assert 'ядр' in services['tunnel:tun0']['detail']
+    assert executor.calls[-3:] == [
+        (['systemctl', 'is-active', 'vs-router-wg@tun0.service'], 5),
+        (['ip', 'link', 'show', 'dev', 'tun0'], 5),
+        (['wg', 'show', 'tun0'], 5),
+    ]
+
+
+def test_tunnel_device_probe_failure_does_not_claim_running():
+    """A missing tool is not evidence the tunnel runs."""
+    manifest = {'awg9': {'protocol': 'awg', 'file': 'link_entry.conf',
+                         'addresses': ['10.66.141.1/24'], 'routes': []}}
+    executor = FakeExecutor(codes={'vs-router-awg@awg9.service': 3},
+                            errors={'awg9': OSError('ip missing')})
+    result = _status(ApplyEngine(executor=executor, filesystem=FakeFiles(manifest)), None)
+    services = {item['name']: item for item in result['services']}
+    assert services['tunnel:awg9']['state'] == 'stopped'
 
 
 def test_probe_error_does_not_claim_running():

@@ -216,7 +216,7 @@ it("shows live URL-test status per channel separately from handshake and draft",
   expect(screen.getByText("routing-tunnel:remote: URL доступен (48 мс)")).toBeVisible();
   expect(screen.getByText("exit_eth0: URL недоступен")).toBeVisible();
   expect(screen.getByText("proxy: нет свежей проверки")).toBeVisible();
-  expect(screen.getByText(/от работающего sing-box, не от черновика/)).toBeVisible();
+  expect(screen.getByText(/от работающего sing-box, не от сохранённых настроек/)).toBeVisible();
   expect(fetch).toHaveBeenCalledWith("/api/runtime/proxies", expect.objectContaining({ credentials: "include" }));
 });
 

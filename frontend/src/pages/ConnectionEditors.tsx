@@ -14,6 +14,7 @@ import type {
   Interface,
   Secret,
   ServiceStatusResponse,
+  ConfigurationVersion,
 } from "../types";
 import { Badge } from "../components/Badge";
 import { Card } from "../components/Card";
@@ -47,6 +48,9 @@ import { useDraftEditor } from "../hooks/useDraftEditor";
 import { api, ApiError } from "../api";
 import { queryKeys } from "../query";
 import { parseWireGuardConf } from "../tunnelConf";
+import { scopeDraft, PeerSyncNotice } from "../peerSync";
+import { confirmedBase, hotEditableSite } from "../hotEdit";
+import { HotEditAction } from "../components/HotEditAction";
 
 const ipsValid = (v: string[]) =>
   v.filter((s) => s.trim()).every((s) => addressValid(s.trim()));
@@ -454,6 +458,7 @@ function Collection<T extends Row>({
   filter,
   showQr,
   addressOverrides,
+  hotEditAction,
 }: {
   kind: "tunnels" | "sites" | "ddns";
   title: string;
@@ -475,6 +480,9 @@ function Collection<T extends Row>({
   importRow?: (text: string, rows: T[]) => { row?: T; error?: string; address?: string };
   tunnelStatus?: ServiceStatusResponse;
   tunnelAvailability?: Record<string, TunnelAvailability>;
+  /** Optional scoped hot-edit action, rendered in the editor footer for the
+   * currently selected row (sites only). */
+  hotEditAction?: (row: T) => ReactNode;
   /** Creation-time interface addresses (e.g. the randomised keygen subnet) —
    * they win over the name-derived pool slot until an operator edits them. */
   addressOverrides?: Record<string, string>;
@@ -518,10 +526,16 @@ function Collection<T extends Row>({
     !!editing &&
     editing.every(({ row }) => valid(row)) &&
     new Set(editing.map((v) => v.row.name)).size === editing.length;
+  // Only the peers tab of an open server tunnel declares a hot-sync scope.
+  // Saving tunnel fields, sites or DDNS must not program pending peer edits.
+  const hotSyncTunnel = kind === "tunnels" && dialogTab === "peers"
+    ? (editing?.find((item) => item.id === selected)?.row as Tunnel | undefined)
+    : undefined;
+  const hotSyncScope = hotSyncTunnel?.role === "server" ? hotSyncTunnel.name : null;
   const save = () =>
     editor.save((value) => {
       const rows = value.map((v) => clean(v.row));
-      return {
+      const configuration = {
         ...c,
         tunnels: c.tunnels,
         sites: c.sites,
@@ -529,6 +543,7 @@ function Collection<T extends Row>({
         [kind]: rows,
         ...(configPatch ? configPatch(rows, imported) : {}),
       };
+      return hotSyncScope ? scopeDraft(configuration, hotSyncScope) : configuration;
     });
   const add = async (role: Tunnel["role"] = "server", chosenProtocol: Tunnel["protocol"] = "wg", name = "") => {
     const initial = editing ?? currentEditing.current;
@@ -638,14 +653,16 @@ function Collection<T extends Row>({
       ))}
       {kind === "tunnels" && (() => {
         const tunnel = editing.find((item) => item.id === selected)?.row as Tunnel | undefined;
-        if (!tunnel) return <InfoNote>Сохранение удалит выбранный туннель только из черновика. Изменения вступят в силу после применения.</InfoNote>;
+        if (!tunnel) return <InfoNote>Сохранение уберёт выбранный туннель из настроек панели. Изменения вступят в силу после применения.</InfoNote>;
         const address = imported[tunnel.interface] ?? c.interfaces.find((i) => i.name === tunnel.interface)?.addresses[0] ?? tunnelAddress(tunnel, editing.map((v) => v.row as Tunnel));
-        return <InfoNote>При сохранении: {tunnel.name || "новый туннель"} · {tunnel.role === "server" ? "сервер" : "клиент"} · {tunnel.protocol === "awg" ? "AmneziaWG" : "WireGuard"}; интерфейс {tunnel.interface} ({c.interfaces.some((i) => i.name === tunnel.interface) ? "существующий" : "будет создан"}, зона LAN), адрес {address}; WAN UDP-порт {tunnel.role === "server" && tunnel.open_port ? `${tunnel.listen_port} будет открыт после применения` : "не открывается"}. Сохранение создаёт только черновик.</InfoNote>;
+        return <InfoNote>При сохранении: {tunnel.name || "новый туннель"} · {tunnel.role === "server" ? "сервер" : "клиент"} · {tunnel.protocol === "awg" ? "AmneziaWG" : "WireGuard"}; интерфейс {tunnel.interface} ({c.interfaces.some((i) => i.name === tunnel.interface) ? "существующий" : "будет создан"}, зона LAN), адрес {address}; WAN UDP-порт {tunnel.role === "server" && tunnel.open_port ? `${tunnel.listen_port} будет открыт после применения` : "не открывается"}. Сохранение записывает настройки в панель; на роутер они попадут после применения.</InfoNote>;
       })()}
       {!allValid && <p role="status">Проверьте обязательные поля, формат значений и уникальность имён.</p>}
     </>
   ) : null;
   const selectedTunnel = kind === "tunnels" ? editing?.find((item) => item.id === selected)?.row as Tunnel | undefined : undefined;
+  const selectedRow = editing?.find((item) => item.id === selected)?.row;
+  const footerAction = hotEditAction && selectedRow ? hotEditAction(selectedRow) : undefined;
   return (
     <>
       {kind !== "tunnels" && <ErrorNotice error={editor.error} />}
@@ -702,7 +719,7 @@ function Collection<T extends Row>({
                           ? `${tunnel.uplink.gateway} · ${tunnel.uplink.interface}${tunnel.uplink.source ? ` · src ${tunnel.uplink.source}` : ""}`
                           : "по умолчанию (main)"}</dd></>}
                 </dl>
-                {version?.status === "draft" && <Badge tone="blue">Черновик</Badge>}
+                {version?.status === "draft" && <Badge tone="blue">Ожидает применения</Badge>}
                 {tunnel.role === "client" && <div>
                   <ClientHandshake status={tunnelAvailability?.[tunnel.name]} />
                 </div>}
@@ -750,14 +767,14 @@ function Collection<T extends Row>({
         <DialogContent>
           <ErrorNotice error={editor.error} />
           <EditorShell isEdit={isEdit} saving={editor.saving} valid={!!allValid && !!version && !creating && !formBusy}
-            onCancel={cancel} onSave={() => void save()} view={null} edit={renderEdit} />
+            onCancel={cancel} onSave={() => void save()} view={null} edit={renderEdit} action={footerAction} />
         </DialogContent>
       </Dialog>}
       {kind === "tunnels" && <Dialog open={isEdit && selected !== null} onClose={editor.saving ? undefined : cancel}
         fullWidth maxWidth="md" aria-labelledby="tunnel-editor-title">
         <DialogTitle id="tunnel-editor-title">{selectedTunnel
           ? `Туннель: ${selectedTunnel.name || "Новый туннель"} · ${selectedTunnel.protocol === "wg" ? "WireGuard" : "AmneziaWG"} · ${selectedTunnel.role === "server" ? "Сервер" : "Клиент"}`
-          : "Туннель удалён из черновика"}</DialogTitle>
+          : "Туннель удалён из настроек панели"}</DialogTitle>
         <DialogContent>
           <ErrorNotice error={editor.error} />
           {selectedTunnel?.role === "server" && <ValueTabs<"tunnel" | "peers">
@@ -801,7 +818,7 @@ function Collection<T extends Row>({
                         text={service.state === "running" ? "Работает" : service.state === "stopped" ? "Остановлена" : "Состояние неизвестно"}
                         asOf={tunnelStatus?.generated_at} />
                       : <InlineStatus tone="unknown" text="Статус недоступен" />}</dd>
-                    {version?.status === "draft" && <><dt>Черновик</dt><dd><Badge tone="blue">Черновик</Badge></dd></>}
+                    {version?.status === "draft" && <><dt>Применение</dt><dd><Badge tone="blue">Ожидает применения</Badge></dd></>}
                   </dl>
                 </PageSection>
               </>;
@@ -813,7 +830,7 @@ function Collection<T extends Row>({
           {selectedTunnel?.role === "server" && dialogTab === "peers" && (
             /* Peers live outside the tunnel edit mode: they are viewed and
              * added here, in view mode, with only their own save. */
-            <TunnelPeers tunnel={selectedTunnel} subscribers={c.subscribers ?? []}
+            <TunnelPeers tunnel={selectedTunnel} subscribers={c.subscribers ?? []} version={version ?? null}
               patch={patchSelected} created={!!editing?.find((item) => item.id === selected)?.created}
               disabled={noConfiguration} setError={editor.setError} setBusy={setFormBusy} showQr={showQr ?? (() => Promise.resolve())} />
           )}
@@ -827,8 +844,8 @@ function Collection<T extends Row>({
         </DialogActions>}
       </Dialog>}
       {kind === "tunnels" && <ConfirmDialog open={deleteTarget !== null} title="Удалить туннель?"
-        body="Туннель, его пиры и автоматически созданный интерфейс будут удалены из черновика. Вместе с интерфейсом удаляются ссылки на него: статические маршруты, подсети DHCP, проброс портов, DNS, SSH и вход TProxy."
-        confirmLabel="Удалить из черновика" cancelLabel="Отмена" danger
+        body="Туннель, его пиры и автоматически созданный интерфейс будут удалены из настроек панели. Вместе с интерфейсом удаляются ссылки на него: статические маршруты, подсети DHCP, проброс портов, DNS, SSH и вход TProxy."
+        confirmLabel="Удалить из настроек" cancelLabel="Отмена" danger
         onCancel={() => setDeleteTarget(null)} onConfirm={() => {
           const remaining = (currentEditing.current ?? []).filter((v) => v.id !== deleteTarget);
           currentEditing.current = remaining; editor.setValue(remaining); setDeleteTarget(null);
@@ -850,7 +867,7 @@ function Collection<T extends Row>({
           </FormGrid>}
           {wizardStep === 3 && <InfoNote>
             Сценарий: {scenario === "server" ? "сервер" : "клиент"} · протокол {protocol === "awg" ? "AmneziaWG" : "WireGuard"}{wizardName.trim() ? ` · имя ${wizardName.trim()}` : ""}.
-            До сохранения ничего не создаётся. Сохранение создаёт только черновик; серверный WAN-порт по умолчанию закрыт. Ключи генерируются автоматически.
+            До сохранения ничего не создаётся. Сохранение записывает настройки в панель; на роутер они попадут после применения. Серверный WAN-порт по умолчанию закрыт. Ключи генерируются автоматически.
           </InfoNote>}
         </DialogContent>
         <DialogActions>
@@ -876,12 +893,12 @@ function Collection<T extends Row>({
               </FormWide>
             </FormGrid>
             {preview && parsedImport?.error && <ErrorNotice error={new Error(parsedImport.error)} />}
-            {preview && parsedImport?.row && <InfoNote>Распознано: клиент · {(parsedImport.row as Tunnel).protocol === "awg" ? "AmneziaWG" : "WireGuard"}; endpoint {(parsedImport.row as Tunnel).endpoint}; AllowedIPs {(parsedImport.row as Tunnel).allowed_ips.join(", ")}; Address {parsedImport.address ?? "отсутствует — будет назначен автоматически"}; MTU {(parsedImport.row as Tunnel).mtu ?? "умолчание хоста"}; PSK {(parsedImport.row as Tunnel).preshared_key ? "распознан" : "отсутствует"}. Приватный ключ скрыт. Сохранение создаёт только черновик.</InfoNote>}
+            {preview && parsedImport?.row && <InfoNote>Распознано: клиент · {(parsedImport.row as Tunnel).protocol === "awg" ? "AmneziaWG" : "WireGuard"}; endpoint {(parsedImport.row as Tunnel).endpoint}; AllowedIPs {(parsedImport.row as Tunnel).allowed_ips.join(", ")}; Address {parsedImport.address ?? "отсутствует — будет назначен автоматически"}; MTU {(parsedImport.row as Tunnel).mtu ?? "умолчание хоста"}; PSK {(parsedImport.row as Tunnel).preshared_key ? "распознан" : "отсутствует"}. Приватный ключ скрыт. Сохранение записывает настройки в панель.</InfoNote>}
             <ErrorNotice error={importError ? new Error(importError) : null} />
           </DialogContent>
           <DialogActions>
             <Button onClick={closeImport}>Отмена</Button>
-            <Button onClick={submitImport}>{preview ? "Добавить в черновик" : "Показать распознанные поля"}</Button>
+            <Button onClick={submitImport}>{preview ? "Добавить в настройки" : "Показать распознанные поля"}</Button>
           </DialogActions>
         </Dialog>
       )}
@@ -934,6 +951,7 @@ function PeerEditor({ peer, peers, subscribers, disabled, save, remove, cancel }
       <DialogTitle id="peer-editor-title">Пир: {peer.name || "Новый пир"}</DialogTitle>
       <DialogContent>
         <ErrorNotice error={error} />
+        <InfoNote>Пир правится только в этой форме. «Готово» вернёт вас к туннелю; настройки панели изменятся после «Сохранить» в окне туннеля. Горячая область — весь выбранный серверный туннель, а не только этот пир: сохранение туннеля затрагивает всех его пиров.</InfoNote>
         <FormActions><DeleteButton label={`Удалить пира ${peer.name || "Новый пир"}`} onClick={() => setConfirmDelete(true)} /></FormActions>
         <FormGrid>
           {peer.preshared_key && "redacted" in peer.preshared_key ? (
@@ -962,14 +980,14 @@ function PeerEditor({ peer, peers, subscribers, disabled, save, remove, cancel }
             <Button disabled={disabled || generating} onClick={() => void generate("psk")}>Сгенерировать PSK</Button>
           </FormActions></FormWide>
         </FormGrid>
-        <EditorFooter saving={false} valid={valid && !generating} cancel={close} save={() => {
+        <EditorFooter saving={false} valid={valid && !generating} cancel={close} saveLabel="Готово" save={() => {
           active.current = false;
           save(value);
         }} />
         <ConfirmDialog open={confirmDelete} title="Удалить пира?"
-          body="Пир будет удалён из черновика и с работающего туннеля при сохранении; если туннель ещё не применён, удаление произойдёт при применении."
-          confirmLabel="Удалить из черновика" cancelLabel="Отмена" danger
-          onCancel={() => setConfirmDelete(false)} onConfirm={() => { active.current = false; remove(); }} />
+          body="Пир будет убран из настроек панели после «Сохранить» в окне туннеля. Если туннель уже работает, панель попытается убрать его сразу и покажет результат; успех записи не доказывает, что доступ закрыт. Если туннель ещё не применён, удаление произойдёт при применении."
+          confirmLabel="Удалить пир" cancelLabel="Отмена" danger
+        onCancel={() => setConfirmDelete(false)} onConfirm={() => { active.current = false; remove(); }} />
       </DialogContent>
     </Dialog>
   );
@@ -984,9 +1002,10 @@ function peerActivityLabel(seconds: number | null | undefined): string {
 
 /** The peers panel of a server tunnel. Mounted inside the edit tabs and directly
  *  in view mode, so peers are added and viewed without entering edit mode. */
-function TunnelPeers({ tunnel, subscribers, patch, created, disabled, setError, setBusy, showQr }: {
+function TunnelPeers({ tunnel, subscribers, version, patch, created, disabled, setError, setBusy, showQr }: {
   tunnel: Tunnel;
   subscribers: Subscriber[];
+  version: ConfigurationVersion | null;
   patch: (patch: Partial<Tunnel>) => void;
   created: boolean;
   disabled: boolean;
@@ -1064,7 +1083,15 @@ function TunnelPeers({ tunnel, subscribers, patch, created, disabled, setError, 
   };
   return (
     <>
-      <InfoNote>Добавление и удаление пира применяются на работающем туннеле сразу при сохранении черновика, без общего применения. Изменение ключей или порта самого туннеля вступает в силу только после применения.</InfoNote>
+      <InfoNote>
+        Пиры правятся в панели; настройки меняются после «Сохранить» в окне туннеля.
+        При сохранении панель пытается применить пиры выбранного серверного туннеля (не одного пира) на работающем интерфейсе без общего
+        применения — результат показан ниже. Горячая правка меняет только работающий интерфейс: после перезагрузки или
+        отката состояние восстанавливается из применённой конфигурации. Пока изменения не применены целиком, новые пиры
+        могут исчезнуть, а отозванные — вернуться. Изменение ключей или порта самого туннеля вступает в силу только
+        после применения.
+      </InfoNote>
+      <PeerSyncNotice version={version} tunnel={tunnel.name} />
       <FormActions><Button disabled={disabled || adding} onClick={() => void add()}>+ Добавить пира</Button></FormActions>
       <div className="table-wide tunnel-peers-table">
       <DataTable heads={["Имя", "Активность", "Действия"]} empty={<EmptyState>Пиров нет.</EmptyState>}
@@ -1111,7 +1138,7 @@ function ClientHandshake({ status }: { status?: TunnelAvailability }) {
 }
 
 export function Tunnels() {
-  const { configuration: c } = useConfiguration();
+  const { configuration: c, version } = useConfiguration();
   const [roleTab, setRoleTab] = useState<"clients" | "servers">("clients");
   const availability = useQuery({
     queryKey: queryKeys.tunnelAvailability(),
@@ -1205,6 +1232,8 @@ export function Tunnels() {
   return (
     <>
       <PageHeader>Туннели</PageHeader>
+      {/* The editor closes on save; the save response must stay visible on the page. */}
+      {version?.peer_sync && <PeerSyncNotice version={version} tunnel={version.peer_sync.tunnel} />}
       <ValueTabs
         value={roleTab}
         change={setRoleTab}
@@ -1334,7 +1363,7 @@ export function Tunnels() {
             <FormWide><p className="sub">Устройство создаётся автоматически (зона LAN) и появится на странице «Сеть». Не используйте имя физического NIC — выберите «создать новый интерфейс».</p></FormWide>
             <Field label="Роль" value={t.role === "server" ? "сервер" : "клиент"} readOnly hint="Роль выбирается при создании и затем не меняется" />
             <Field label="Протокол" value={t.protocol === "wg" ? "WireGuard" : "AmneziaWG"} readOnly />
-            <Field label="Адрес туннеля" value={importedAddresses[t.interface] ?? c.interfaces.find((i) => i.name === t.interface)?.addresses[0] ?? tunnelAddress(t, [...c.tunnels.filter((item) => item.name !== t.name), t])} readOnly hint="Адрес интерфейса; импортированный Address сохраняется при записи черновика" />
+            <Field label="Адрес туннеля" value={importedAddresses[t.interface] ?? c.interfaces.find((i) => i.name === t.interface)?.addresses[0] ?? tunnelAddress(t, [...c.tunnels.filter((item) => item.name !== t.name), t])} readOnly hint="Адрес интерфейса; импортированный Address сохраняется в настройках панели" />
             <Field label="Публичный ключ" value="Не отображается" readOnly hint="Выводится из приватного ключа на хосте при применении" />
           </FormGrid>
           </PageSection>
@@ -1473,7 +1502,8 @@ export function Tunnels() {
   );
 }
 export function Sites() {
-  const { configuration: c } = useConfiguration();
+  const { configuration: c, versions } = useConfiguration();
+  const base = confirmedBase(versions);
   const addresses = c.interfaces
     .filter((i) => i.zone === "wan")
     .flatMap((i) => i.addresses.map((a) => a.split("/")[0]));
@@ -1602,6 +1632,21 @@ export function Sites() {
             )}
         </FormGrid></PageSection>
         </>
+      )}
+      hotEditAction={(row) => (
+        <HotEditAction
+          kind="site"
+          // Only an approved (confirmed) site with no encrypted secrets can be
+          // sent back verbatim; a new site or a redacted secret goes through
+          // the normal save path, which restores secrets on the server.
+          before={hotEditableSite(
+            base?.configuration.sites.find((s) => s.name === row.name),
+            row,
+          )}
+          after={row}
+          enabled={nameValid(row.name) && hostValid(row.hostname, true) && !!row.upstream.trim()}
+          label="Применить сайт сейчас"
+        />
       )}
     />
     <p className="sub">

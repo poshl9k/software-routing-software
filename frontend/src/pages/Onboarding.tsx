@@ -131,7 +131,7 @@ export default function Onboarding() {
           "Администратор",
           singleUplink ? "Аплинк и адрес" : "LAN и адрес",
           "Проверка и безопасность",
-          "Черновик готов",
+          "Проверить настройки",
         ]}
       />
       <ErrorNotice error={error} />

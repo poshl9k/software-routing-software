@@ -38,39 +38,24 @@ it("opens review from the topbar without applying a draft", async () => {
   expect(fetch.mock.calls.some(([url]) => url === "/api/apply")).toBe(false);
 });
 
-it("applies from the action strip only after dialog confirmation, without navigating", async () => {
-  localStorage.setItem("vs-router.preferences", JSON.stringify({ safe: true, timeout: 180 }));
+it("keeps apply off the action strip; review is the only entry", async () => {
   const fetch = open("/");
-  const apply = await screen.findByRole("button", { name: "Применить" });
+  await screen.findByRole("link", { name: "Проверить изменения" });
   const strip = document.querySelector(".page-actions")!;
   const rail = document.querySelector(".sidebar .configuration-rail")!;
-  await waitFor(() => expect(apply).toBeEnabled());
-  expect(within(strip as HTMLElement).getByRole("link", { name: "Проверить изменения" })).toHaveAttribute("href", "/apply");
+  await waitFor(() => expect(within(strip as HTMLElement).getByRole("link", { name: "Проверить изменения" })).toHaveAttribute("href", "/apply"));
+  expect(within(strip as HTMLElement).queryByRole("button", { name: "Применить" })).not.toBeInTheDocument();
   expect(within(rail as HTMLElement).getByText("Есть изменения, ожидающие применения")).toBeVisible();
   expect(within(rail as HTMLElement).queryByRole("button")).not.toBeInTheDocument();
   expect(within(rail as HTMLElement).queryByRole("link")).not.toBeInTheDocument();
-  await userEvent.click(apply);
-  let dialog = screen.getByRole("dialog", { name: "Применить изменения?" });
-  expect(within(dialog).getByText(/Через 180 с потребуется подтверждение/)).toBeVisible();
   expect(fetch.mock.calls.some(([url]) => url === "/api/apply")).toBe(false);
-  expect(screen.queryByRole("heading", { name: "Применение изменений" })).not.toBeInTheDocument();
-  await userEvent.click(within(dialog).getByRole("button", { name: "Отмена" }));
-  expect(fetch.mock.calls.some(([url]) => url === "/api/apply")).toBe(false);
-  await userEvent.click(apply);
-  dialog = screen.getByRole("dialog", { name: "Применить изменения?" });
-  await userEvent.click(within(dialog).getByRole("button", { name: "Применить" }));
-  await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/apply", expect.objectContaining({
-    method: "POST", body: expect.stringContaining('"version_id":3'),
-  })));
-  expect(screen.queryByRole("heading", { name: "Применение изменений" })).not.toBeInTheDocument();
 });
 
-it("warns that the first apply has no rollback target", async () => {
+it("warns that the first apply has no rollback target on the review screen", async () => {
   localStorage.setItem("vs-router.preferences", JSON.stringify({ safe: true, timeout: 180 }));
-  const fetch = open("/", [versions[0]]);
-  const apply = await screen.findByRole("button", { name: "Применить" });
-  await waitFor(() => expect(apply).toBeEnabled());
-  await userEvent.click(apply);
+  const fetch = open("/apply", [versions[0]]);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Применить" })).toBeEnabled());
+  await userEvent.click(screen.getByRole("button", { name: "Применить" }));
   expect(within(screen.getByRole("dialog", { name: "Применить изменения?" }))
     .getByText("Стабильной версии нет: это первое применение, откатывать будет некуда")).toBeVisible();
   expect(fetch.mock.calls.some(([url]) => url === "/api/apply")).toBe(false);
@@ -78,14 +63,16 @@ it("warns that the first apply has no rollback target", async () => {
 
 it("applies the draft selected for review", async () => {
   const fetch = open("/apply");
-  const draft = await screen.findByRole("combobox", { name: "Черновик" });
-  const apply = () => screen.getAllByRole("button", { name: "Применить" }).at(-1)!;
+  const draft = await screen.findByRole("combobox", { name: "Сохранённые изменения" });
+  const apply = () => screen.getByRole("button", { name: "Применить" });
   await waitFor(() => expect(apply()).toBeEnabled());
   await userEvent.selectOptions(draft, "2");
   expect(draft).toHaveValue("2");
   await waitFor(() => expect(fetch.mock.calls.some(([url]) => url === "/api/diff/1/2")).toBe(true));
   expect(screen.getByRole("heading", { name: "Изменения" })).toBeVisible();
   await userEvent.click(apply());
+  await userEvent.click(within(screen.getByRole("dialog", { name: "Применить изменения?" }))
+    .getByRole("button", { name: "Применить" }));
   await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/apply", expect.objectContaining({
     body: expect.stringContaining('"version_id":2'),
   })));
@@ -100,7 +87,7 @@ it("mobile drawer preserves grouped navigation, configuration, keyboard escape a
   }));
   open("/");
   const menu = await screen.findByRole("button", { name: "Разделы" });
-  const status = screen.getByRole("link", { name: /Конфигурация: .*Открыть применение/ });
+  const status = screen.getByRole("link", { name: /Конфигурация: .*Открыть проверку/ });
   expect(status).toHaveAttribute("href", "/apply");
   await userEvent.click(menu);
   const drawer = screen.getByRole("dialog");

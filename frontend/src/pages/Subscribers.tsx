@@ -107,7 +107,7 @@ export default function Subscribers() {
   const removeSubscriber = useMutation({
     mutationFn: (name: string) => portalAdminApi.deleteSubscriber(name),
     onSuccess: async (_result, name) => {
-      // Серверный каскад уже убрал абонента, его пиров и правила из черновика.
+      // Серверный каскад уже убрал абонента, его пиров и правила из сохранённых изменений.
       await refresh();
       setNotice(`Абонент ${name} удалён вместе с устройствами`);
       setDeleteName(null);
@@ -404,7 +404,7 @@ export default function Subscribers() {
       </Dialog>;
     })()}
 
-    {/* Редактор абонента — черновик конфигурации */}
+    {/* Редактор абонента — сохранённые изменения конфигурации */}
     <Dialog open={editor.isEdit} onClose={editor.saving ? undefined : close} fullWidth maxWidth="sm" aria-labelledby="subscriber-editor-title">
       <DialogTitle id="subscriber-editor-title">Абонент: {originalName ?? "Новый абонент"}</DialogTitle>
       <DialogContent>

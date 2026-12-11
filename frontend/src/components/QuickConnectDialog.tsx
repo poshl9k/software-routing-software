@@ -85,13 +85,13 @@ export function QuickConnectDialog({ open, onClose, onAdd, ports, existing, load
         <Field label="Адресация" value={choice.scenario === "dhcp" ? "DHCP" : choice.address.trim() || "Без IP-адреса"} readOnly />
         {choice.scenario === "vlan" && <Field label="Родитель и VLAN ID" value={`${choice.port} · ${choice.vlanId}`} readOnly />}
         {choice.scenario === "bridge" && <Field label="Участники" value={choice.members.join(", ")} readOnly />}
-        <FormWide><InfoNote>Интерфейс будет добавлен только в локальный черновик. Сохранение и применение — отдельные действия.</InfoNote></FormWide>
+        <FormWide><InfoNote>Интерфейс будет добавлен только в сохранённые настройки. Сохранение и применение — отдельные действия.</InfoNote></FormWide>
       </FormGrid>}
     </DialogContent>
     <DialogActions>
       <Button onClick={close}>Отмена</Button>
       {step > 0 && <Button onClick={() => setStep(step - 1)}>Назад</Button>}
-      {step < 3 ? <Button disabled={!nextAllowed} onClick={() => setStep(step + 1)}>Далее</Button> : <Button variant="contained" onClick={add}>Добавить в черновик</Button>}
+      {step < 3 ? <Button disabled={!nextAllowed} onClick={() => setStep(step + 1)}>Далее</Button> : <Button variant="contained" onClick={add}>Добавить в настройки</Button>}
     </DialogActions>
   </Dialog>;
 }

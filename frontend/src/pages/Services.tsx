@@ -6,6 +6,7 @@ import { InlineStatus } from "../components/InlineStatus";
 import { Card } from "../components/Card";
 import { DataTable } from "../components/DataTable";
 import { EmptyState } from "../components/EmptyState";
+import { ErrorNotice } from "../components/ErrorNotice";
 import { Field } from "../components/Field";
 import { InfoNote } from "../components/InfoNote";
 import { PageHeader } from "../components/PageHeader";
@@ -15,6 +16,7 @@ import { DHCPEditor, DNSEditor, type DHCPActions } from "./ServiceEditors";
 import { DnsPolicyDialog } from "./TProxyDnsPolicy";
 import { Sites, DDNS } from "./ConnectionEditors";
 import { api, ApiError } from "../api";
+import { dhcpNotesApi } from "../dhcpNotes";
 import { useQuery } from "@tanstack/react-query";
 import { queryKeys } from "../query";
 import { fmtRemaining } from "../components/format";
@@ -72,13 +74,18 @@ function DHCPReadOnly({ actions }: { actions: DHCPActions }) {
     queryFn: () => (term ? api.searchLeases(term) : api.dhcpLeases()),
     enabled: tab === 0,
   });
+  // Labels are metadata on their own endpoint, never part of a draft version.
+  const notes = useQuery({
+    queryKey: queryKeys.dhcpNotes(),
+    queryFn: ({ signal }) => dhcpNotesApi.list(signal),
+  });
   const leaseError = leases.error;
   const leaseEmpty = leases.isLoading ? "Загрузка аренд…"
     : leaseError instanceof ApiError && (leaseError.status === 502 || leaseError.status === 503)
       ? "Kea ctrl-agent недоступен — аренды не прочитаны"
       : leaseError ? "Не удалось получить аренды" : "Аренд пока нет";
   const noteOf = (mac: string) =>
-    c.dhcp_client_notes?.find((item) => item.mac.toLowerCase() === mac.toLowerCase())?.note ?? "";
+    notes.data?.notes.find((item) => item.mac.toLowerCase() === mac.toLowerCase())?.note ?? "";
   const subnetFor = (lease: DHCPLease) => {
     const subnet = c.dhcp_subnets.find((s) => String(s.id) === String(lease.subnet));
     if (!subnet) return `Подсеть ${lease.subnet}`;
@@ -113,6 +120,7 @@ function DHCPReadOnly({ actions }: { actions: DHCPActions }) {
       <RuntimeServiceHeader name="DHCP" serviceName="kea" telemetry={telemetry} />
       <PageTabs values={["Аренды", "Устройства с постоянным IP", "Подсети и диапазоны"]} value={tab} change={setTab} />
       {tab === 0 && <Card title="Текущие аренды" action={<Button onClick={() => void leases.refetch()} disabled={leases.isFetching}>Обновить</Button>}>
+        <ErrorNotice error={notes.error} />
         <div className="footer-actions"><Field label="Поиск: MAC, IP, hostname" value={query} onChange={setQuery} fullWidth={false}/><Button onClick={() => setTerm(query.trim())} disabled={leases.isFetching}>Найти</Button></div>
         {term && <div className="footer-actions">Показаны результаты по запросу «{term}» <Button onClick={() => { setQuery(""); setTerm(""); }}>Сбросить</Button></div>}
         <div className="table-wide">

@@ -142,7 +142,7 @@ it("criterion_4_peer_editor_saves_subscriber_and_null_for_service_peer", async (
   await user.click(peerRow.getByRole("button", { name: "Изменить" }));
   const dialog = screen.getByRole("dialog", { name: "Пир: phone" });
   await user.selectOptions(within(dialog).getByLabelText("Абонент"), "bob");
-  await user.click(within(dialog).getByRole("button", { name: "Сохранить" }));
+  await user.click(within(dialog).getByRole("button", { name: "Готово" }));
   await user.click(screen.getByRole("button", { name: "Сохранить" }));
   await waitFor(() => expect(fetch.mock.calls.some(([url]) => url === "/api/draft")).toBe(true));
   expect(saved(fetch).tunnels[0].peers.find((peer) => peer.name === "phone")?.subscriber).toBe("bob");
@@ -154,7 +154,7 @@ it("criterion_4_peer_editor_saves_subscriber_and_null_for_service_peer", async (
   await user.click(within(screen.getByRole("row", { name: /laptop/ })).getByRole("button", { name: "Изменить" }));
   const second = screen.getByRole("dialog", { name: "Пир: laptop" });
   await user.selectOptions(within(second).getByLabelText("Абонент"), "");
-  await user.click(within(second).getByRole("button", { name: "Сохранить" }));
+  await user.click(within(second).getByRole("button", { name: "Готово" }));
   await user.click(screen.getByRole("button", { name: "Сохранить" }));
   await waitFor(() => expect(fetch.mock.calls.filter(([url]) => url === "/api/draft")).toHaveLength(2));
   const payload = JSON.parse(String(fetch.mock.calls.filter(([url]) => url === "/api/draft")[1]?.[1]?.body)) as Configuration;

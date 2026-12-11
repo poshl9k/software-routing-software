@@ -60,6 +60,7 @@ export function EditorShell({
   onSave,
   view,
   edit,
+  action,
 }: {
   isEdit: boolean;
   saving: boolean;
@@ -68,6 +69,7 @@ export function EditorShell({
   onSave: () => void;
   view: ReactNode;
   edit: ReactNode | (() => ReactNode);
+  action?: ReactNode;
 }) {
   if (!isEdit) return <>{view}</>;
   return (
@@ -75,7 +77,7 @@ export function EditorShell({
       <EditorFieldset disabled={saving}>
         {typeof edit === "function" ? edit() : edit}
       </EditorFieldset>
-      <EditorFooter saving={saving} valid={valid} cancel={onCancel} save={onSave} />
+      <EditorFooter saving={saving} valid={valid} cancel={onCancel} save={onSave} action={action} />
     </>
   );
 }

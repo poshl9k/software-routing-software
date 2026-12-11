@@ -1,7 +1,11 @@
 import { useState, type ReactNode } from "react";
 import { Button, Dialog, DialogActions, DialogContent, DialogTitle } from "@mui/material";
-import type { DHCPSubnet, DHCPClientNote, DHCPLease, Reservation, DNS as DNSConfig, DNSUpstream } from "../types";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { DHCPSubnet, DHCPLease, Reservation, DNS as DNSConfig, DNSUpstream } from "../types";
 import { useConfiguration } from "../state";
+import { confirmedBase, hotEditableReservation } from "../hotEdit";
+import { queryKeys } from "../query";
+import { dhcpNotesApi } from "../dhcpNotes";
 import { DataTable } from "../components/DataTable";
 import { ErrorNotice } from "../components/ErrorNotice";
 import { DeleteButton } from "../components/DeleteButton";
@@ -13,6 +17,7 @@ import { Select, SelectField, InterfaceSelect } from "../components/Select";
 import { InfoNote } from "../components/InfoNote";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { Toggle } from "../components/Toggle";
+import { HotEditAction } from "../components/HotEditAction";
 import {
   ipValid,
   addressValid,
@@ -119,12 +124,13 @@ const upstreamsValid = (list: DNSUpstream[]) =>
     u.mode === "https" ? !!u.doh_server
       : ipValid(u.address) && (u.mode !== "tls" || !!u.tls_name));
 
-type DHCPDraft = { subnets: DHCPSubnet[]; notes: DHCPClientNote[] };
+type DHCPDraft = { subnets: DHCPSubnet[] };
 type LeaseDialog = {
   mode: "note" | "bind";
   mac: string;
   hostname: string;
   subnetIndex: number;
+  subnetId: number | null;
   subnetLabel: string;
   ip: string;
   note: string;
@@ -140,16 +146,28 @@ export type DHCPActions = {
 };
 
 export function DHCPEditor({ children }: { children: (actions: DHCPActions) => ReactNode }) {
-  const { configuration: c, version } = useConfiguration();
+  const { configuration: c, version, versions } = useConfiguration();
+  const base = confirmedBase(versions);
   const editor = useDraftEditor<DHCPDraft>();
-  const draft = editor.value ?? { subnets: c.dhcp_subnets, notes: c.dhcp_client_notes ?? [] };
+  const notesQuery = useQuery({
+    queryKey: queryKeys.dhcpNotes(),
+    queryFn: ({ signal }) => dhcpNotesApi.list(signal),
+  });
+  const queryClient = useQueryClient();
+  const [noteError, setNoteError] = useState<unknown>(null);
+  const [savingNote, setSavingNote] = useState(false);
+  const draft = editor.value ?? initialDraft();
   const rows = draft.subnets;
   const [device, setDevice] = useState<{ subnet: number; reservation: number } | null>(null);
   const [leaseDialog, setLeaseDialog] = useState<LeaseDialog | null>(null);
   const [removeDevice, setRemoveDevice] = useState<{ subnet: number; reservation: number } | null>(null);
   const [subnetListOpen, setSubnetListOpen] = useState(false);
   const [selectedSubnet, setSelectedSubnet] = useState<number | null>(null);
-  const initialDraft = () => ({ subnets: c.dhcp_subnets, notes: c.dhcp_client_notes ?? [] });
+  function initialDraft(): DHCPDraft {
+    // Notes are no longer part of the draft document; editing subnets must
+    // never write labels into a version snapshot.
+    return { subnets: c.dhcp_subnets };
+  }
   const setSubnets = (subnets: DHCPSubnet[]) => editor.setValue({ ...draft, subnets });
   const begin = () => editor.begin(initialDraft());
   const beginDevice = (subnet: number, reservation: number) => {
@@ -195,41 +213,63 @@ export function DHCPEditor({ children }: { children: (actions: DHCPActions) => R
       routers: normalize(s.routers),
       dns_servers: normalize(s.dns_servers),
     })),
-    dhcp_client_notes: value.notes
-      .map((item) => ({ ...item, mac: item.mac.toLowerCase(), note: item.note.trim() }))
-      .filter((item) => !!item.note),
   });
   const save = () => editor.save(commit);
   const cancel = () => {
-    editor.cancel(); setDevice(null); setLeaseDialog(null);
-    setSelectedSubnet(null); setSubnetListOpen(false);
+    editor.cancel(); setLeaseDialog(null); setNoteError(null);
+    setDevice(null); setSelectedSubnet(null); setSubnetListOpen(false);
   };
+  // A note dialog must not discard an unrelated subnet edit that is in progress.
+  const cancelNote = () => { setLeaseDialog(null); setNoteError(null); };
   const openLease = (lease: DHCPLease, mode: "note" | "bind") => {
     const mac = lease.mac.toLowerCase();
     const subnetIndex = c.dhcp_subnets.findIndex((s) => String(s.id) === String(lease.subnet));
     const reservationIndex = rows[subnetIndex]?.reservations.findIndex(
       (r) => r.hw_address.toLowerCase() === mac) ?? -1;
-    const notes = editor.isEdit ? draft.notes : c.dhcp_client_notes ?? [];
     const subnet = c.dhcp_subnets[subnetIndex];
     const iface = c.interfaces.find((i) => i.name === subnet?.interface);
+    setNoteError(null);
     setLeaseDialog({
       mode, mac, hostname: lease.hostname ?? "", subnetIndex,
+      subnetId: subnet?.id ?? null,
       subnetLabel: iface?.description
         ? `${iface.description} (${iface.name}) · ${subnet?.subnet ?? "—"}`
         : subnet ? `${subnet.subnet} (${subnet.interface})` : `Подсеть ${lease.subnet}`,
       ip: reservationIndex >= 0
         ? rows[subnetIndex].reservations[reservationIndex].ip_address : lease.ip,
-      note: notes.find((item) => item.mac.toLowerCase() === mac)?.note ?? "",
+      note: notesQuery.data?.notes.find((item) => item.mac.toLowerCase() === mac)?.note ?? "",
       reserved: reservationIndex >= 0, reservationIndex,
     });
-    if (!editor.isEdit) begin();
+    // No draft editor session opens here: the note path writes metadata, while
+    // the bind path has two explicit actions. «Сохранить» still goes through
+    // commitLease's override; «Применить сразу» sends only this one reservation.
+    // Neither touches the other's state, so an unrelated in-progress subnet
+    // edit is never swept into the scoped request.
+  };
+  const saveNoteOnly = async (mac: string, note: string) => {
+    setSavingNote(true);
+    setNoteError(null);
+    try {
+      const state = await dhcpNotesApi.save(mac, note, notesQuery.data?.revision ?? 0);
+      queryClient.setQueryData(queryKeys.dhcpNotes(), state);
+      setLeaseDialog(null);
+    } catch (err) {
+      // Keep the dialog open with the conflict so the operator can refresh or
+      // re-enter the label; a stale save must never overwrite another session.
+      setNoteError(err);
+    } finally {
+      setSavingNote(false);
+    }
   };
   const commitLease = (ip: string, note: string) => {
-    if (!leaseDialog || !ipv4(ip) || privacyMac(leaseDialog.mac)) return;
-    const nextNotes = draft.notes.filter((item) => item.mac.toLowerCase() !== leaseDialog.mac);
-    if (note.trim()) nextNotes.push({ mac: leaseDialog.mac, note: note.trim() });
+    if (!leaseDialog) return;
+    if (leaseDialog.mode === "note") {
+      if (note.trim()) void saveNoteOnly(leaseDialog.mac, note);
+      return;
+    }
+    if (!ipv4(ip) || privacyMac(leaseDialog.mac)) return;
     const nextSubnets = rows.map((s) => ({ ...s, reservations: [...s.reservations] }));
-    if (leaseDialog.mode === "bind" && leaseDialog.subnetIndex >= 0) {
+    if (leaseDialog.subnetIndex >= 0) {
       const target = nextSubnets[leaseDialog.subnetIndex];
       if (leaseDialog.reservationIndex >= 0) {
         target.reservations[leaseDialog.reservationIndex] = {
@@ -240,9 +280,8 @@ export function DHCPEditor({ children }: { children: (actions: DHCPActions) => R
           hostname: leaseDialog.hostname || null });
       }
     }
-    const next = { subnets: nextSubnets, notes: nextNotes };
     setLeaseDialog(null);
-    void editor.save(commit, next);
+    void editor.save(commit, { subnets: nextSubnets });
   };
   const saveAndClose = async () => { await save(); };
   const addSubnet = () => {
@@ -252,6 +291,64 @@ export function DHCPEditor({ children }: { children: (actions: DHCPActions) => R
     setSelectedSubnet(rows.length);
   };
   const selected = selectedSubnet === null ? null : rows[selectedSubnet];
+  // Hot scope: one EXISTING reservation from the CONFIRMED base. A new binding
+  // (unknown lease) has no `before` object, so it belongs to the ordinary
+  // save + review path; the scoped endpoint never creates or deletes.
+  const confirmedReservation = (subnetId: number | null, mac: string | undefined): Reservation | null => {
+    if (subnetId === null || !mac) return null;
+    const subnet = base?.configuration.dhcp_subnets.find((s) => s.id === subnetId);
+    return subnet?.reservations.find(
+      (r) => r.hw_address.toLowerCase() === mac.toLowerCase(),
+    ) ?? null;
+  };
+  const beforeReservation = hotEditableReservation(
+    leaseDialog?.mode === "bind"
+      ? confirmedReservation(leaseDialog.subnetId, leaseDialog.mac)
+      : null,
+  );
+  const afterReservation: Reservation = beforeReservation
+    ? { ...beforeReservation, ip_address: leaseDialog?.ip ?? beforeReservation.ip_address }
+    : {
+        hw_address: leaseDialog?.mac ?? "",
+        ip_address: leaseDialog?.ip ?? "",
+        hostname: leaseDialog?.hostname || null,
+      };
+  const reservationHotAction = leaseDialog?.mode === "bind" && !!beforeReservation
+    ? <HotEditAction
+        kind="dhcp_reservation"
+        before={beforeReservation}
+        after={afterReservation}
+        subnetId={leaseDialog.subnetId ?? undefined}
+        enabled={
+          !privacyMac(leaseDialog.mac) &&
+          ipv4(leaseDialog.ip) &&
+          leaseDialog.ip !== beforeReservation.ip_address
+        }
+      />
+    : undefined;
+  // The device dialog is the primary place an existing reservation is edited.
+  // Its local MAC/hostname/IP edits travel as `after`; the confirmed object is
+  // `before`. A MAC change is an identity change, so it is left to full apply.
+  const deviceSubnet = device ? rows[device.subnet] : undefined;
+  const deviceRow = device && deviceSubnet ? deviceSubnet.reservations[device.reservation] : undefined;
+  const beforeDevice = hotEditableReservation(
+    deviceRow ? confirmedReservation(deviceSubnet?.id ?? null, deviceRow.hw_address) : null,
+  );
+  const deviceHotAction =
+    device && device.reservation >= 0 && deviceSubnet && deviceRow && beforeDevice
+      ? <HotEditAction
+          kind="dhcp_reservation"
+          before={beforeDevice}
+          after={deviceRow}
+          subnetId={deviceSubnet.id}
+          enabled={
+            !privacyMac(deviceRow.hw_address) &&
+            ipv4(deviceRow.ip_address) &&
+            (!deviceRow.hostname || /^[a-zA-Z0-9.-]+$/.test(deviceRow.hostname)) &&
+            deviceRow.hw_address.toLowerCase() === beforeDevice.hw_address.toLowerCase()
+          }
+        />
+      : undefined;
   return <>
     {!isEditMode && <ErrorNotice error={editor.error} />}
     {children({
@@ -329,14 +426,14 @@ export function DHCPEditor({ children }: { children: (actions: DHCPActions) => R
           <Field label="Постоянный IP" value={rows[device.subnet].reservations[device.reservation]?.ip_address ?? ""} valid={ipv4(rows[device.subnet].reservations[device.reservation]?.ip_address ?? "")} onChange={(ip_address) => updateDevice({ ...rows[device.subnet].reservations[device.reservation], ip_address, hw_address: rows[device.subnet].reservations[device.reservation]?.hw_address ?? "", hostname: rows[device.subnet].reservations[device.reservation]?.hostname ?? null }, device.subnet)} />
           <Select label="Подсеть" value={String(device.subnet)} options={rows.map((s, i) => ({ value: String(i), label: s.subnet || `Подсеть ${s.id}` }))} onChange={(value) => updateDevice(rows[device.subnet].reservations[device.reservation] ?? { hostname: null, hw_address: "", ip_address: "" }, Number(value))} />
         </FormGrid></PageSection>
-        <EditorFooter saving={editor.saving} valid={valid && !!version} cancel={cancel} save={() => void saveAndClose()} />
+        <EditorFooter saving={editor.saving} valid={valid && !!version} cancel={cancel} save={() => void saveAndClose()} action={deviceHotAction} />
       </>}</DialogContent>
     </Dialog>
-    <Dialog open={isEditMode && !!leaseDialog} onClose={editor.saving ? undefined : cancel} fullWidth maxWidth="sm">
+    <Dialog open={!!leaseDialog} onClose={(leaseDialog?.mode === "note" ? savingNote : editor.saving) ? undefined : leaseDialog?.mode === "note" ? cancelNote : cancel} fullWidth maxWidth="sm">
       <DialogTitle>{leaseDialog?.mode === "note" ? "Заметка клиента"
         : leaseDialog?.reserved ? "Изменить резервацию" : "Закрепить адрес"}</DialogTitle>
       <DialogContent>
-        <ErrorNotice error={editor.error} />
+        <ErrorNotice error={leaseDialog?.mode === "note" ? noteError : editor.error} />
         {leaseDialog && <>
           <FormGrid>
             <Field label="MAC" value={leaseDialog.mac} readOnly />
@@ -347,22 +444,31 @@ export function DHCPEditor({ children }: { children: (actions: DHCPActions) => R
                 hint="По умолчанию текущий адрес аренды; можно заменить"
                 onChange={(ip) => setLeaseDialog({ ...leaseDialog, ip })} />
               <InfoNote>После применения адрес будет закреплён, а строка аренды останется в списке с чипом «Зарезервирован».</InfoNote>
+              <InfoNote>{leaseDialog.reserved
+                ? "«Сохранить» записывает изменение в настройки панели — затем его нужно проверить и применить. «Применить сразу» отправляет только эту существующую резервацию на роутер без полного apply; при отказе изменение сохраняется обычным путём через проверку."
+                : "Новая резервация сохраняется обычным путём и попадёт на роутер после проверки и полного применения."}</InfoNote>
             </>}
-            <Field label="Заметка" value={leaseDialog.note} maxLength={120}
-              hint="Подпись клиента; видна в арендах и у закреплённых устройств"
-              onChange={(note) => setLeaseDialog({ ...leaseDialog, note })} />
-            {privacyMac(leaseDialog.mac) && <InfoNote>Этот MAC локально администрируемый (приватный адрес): он может измениться при следующем подключении, поэтому закрепление недоступно.</InfoNote>}
+            {leaseDialog.mode === "note"
+              ? <Field label="Заметка" value={leaseDialog.note} maxLength={120}
+                  hint="Подпись клиента; сохраняется как метаданные, без применения конфигурации"
+                  onChange={(note) => setLeaseDialog({ ...leaseDialog, note })} />
+              : <Field label="Заметка" value={leaseDialog.note} readOnly
+                  hint="Заметка сохраняется отдельно кнопкой «Заметка» в списке аренд" />}
+            {leaseDialog.mode === "bind" && privacyMac(leaseDialog.mac) && <InfoNote>Этот MAC локально администрируемый (приватный адрес): он может измениться при следующем подключении, поэтому закрепление недоступно.</InfoNote>}
           </FormGrid>
         </>}
       </DialogContent>
-      <DialogActions><EditorFooter saving={editor.saving}
-        valid={!!leaseDialog && !!version
-          && !privacyMac(leaseDialog.mac)
-          && (leaseDialog.mode === "bind" ? ipv4(leaseDialog.ip) : !!leaseDialog.note.trim())}
-        cancel={cancel}
+      <DialogActions><EditorFooter
+        saving={leaseDialog?.mode === "note" ? savingNote : editor.saving}
+        valid={!!leaseDialog && (leaseDialog.mode === "note"
+          ? !!leaseDialog.note.trim()
+          : !!version && !privacyMac(leaseDialog.mac) && ipv4(leaseDialog.ip))}
+        saveLabel={leaseDialog?.mode === "note" ? "Сохранить заметку" : "Сохранить"}
+        cancel={leaseDialog?.mode === "note" ? cancelNote : cancel}
+        action={reservationHotAction}
         save={() => leaseDialog && commitLease(leaseDialog.ip, leaseDialog.note)} /></DialogActions>
     </Dialog>
-    <ConfirmDialog open={!!removeDevice} title="Удалить устройство?" body="Резервация будет удалена из черновика после сохранения." confirmLabel="Удалить" cancelLabel="Отмена" danger onCancel={() => setRemoveDevice(null)} onConfirm={() => { if (removeDevice) setSubnets(rows.map((s, i) => i === removeDevice.subnet ? { ...s, reservations: s.reservations.filter((_, j) => j !== removeDevice.reservation) } : s)); setRemoveDevice(null); setDevice(null); }} />
+    <ConfirmDialog open={!!removeDevice} title="Удалить устройство?" body="Резервация будет убрана из настроек панели после сохранения. На роутере она исчезнет после применения." confirmLabel="Удалить" cancelLabel="Отмена" danger onCancel={() => setRemoveDevice(null)} onConfirm={() => { if (removeDevice) setSubnets(rows.map((s, i) => i === removeDevice.subnet ? { ...s, reservations: s.reservations.filter((_, j) => j !== removeDevice.reservation) } : s)); setRemoveDevice(null); setDevice(null); }} />
   </>;
 
 }

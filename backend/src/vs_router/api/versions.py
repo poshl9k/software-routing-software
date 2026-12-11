@@ -16,7 +16,7 @@ from ..schema import Configuration, Profile
 from .auth import admin, current_user, get_db
 from .configuration import check_roles, parse_configuration, redact, structural_diff, validate
 from .errors import APIError
-from .tunnel_peers import live_peers
+from .tunnel_peers import live_peers, scoped_outcome
 from ..validators import ordered_routing_rules
 
 router = APIRouter(dependencies=[Depends(current_user)])
@@ -98,6 +98,31 @@ def view(row):
     return redact(row.snapshot().model_dump(mode="json"))
 
 
+def peer_sync_scope(body):
+    """Pop the out-of-band hot-sync scope from a draft document.
+
+    `Configuration` forbids extra keys, so the hint must be removed before
+    parsing. It is only a tunnel name — never a command, key or config field.
+    """
+    if not isinstance(body, dict):
+        return None
+    value = body.pop('peer_sync_tunnel', None)
+    return value if isinstance(value, str) and value else None
+
+
+def draft_view(row, scope=None, sync=None):
+    """The stored configuration plus transient peer-sync feedback.
+
+    `view()` is intentionally left untouched: GET /versions and version
+    comparisons still see exactly the stored configuration. The outcome lives
+    only in the save response, where the caller can tell saved from applied.
+    """
+    payload = view(row)
+    if scope:
+        payload['peer_sync'] = scoped_outcome(sync or {}, scope)
+    return payload
+
+
 def profile_default() -> Profile:
     """The product this host declares, for a version created with no predecessor.
 
@@ -129,7 +154,9 @@ def preview_tproxy(response: Response, db: Session = Depends(get_db)):
 
 
 @router.post("/draft", status_code=201, dependencies=[Depends(admin)])
-def create_draft(body: dict | None = Body(default=None), db: Session = Depends(get_db)):
+def create_draft(body: dict | None = Body(default=None), peer_sync: str | None = None,
+                 db: Session = Depends(get_db)):
+    scope = peer_sync_scope(body) or peer_sync
     if db.scalar(select(ConfigurationRow.id).where(ConfigurationRow.status == "draft")) is not None:
         raise APIError(409, "draft.exists")
     previous = db.scalars(select(ConfigurationRow).order_by(ConfigurationRow.id.desc())).first()
@@ -160,16 +187,16 @@ def create_draft(body: dict | None = Body(default=None), db: Session = Depends(g
     except IntegrityError:
         db.rollback()
         raise APIError(409, "draft.exists") from None
-    # Peers of a running server tunnel take effect now, not at the next apply.
-    # The outcome is deliberately not part of the version payload: that record
-    # is the configuration, and every consumer compares it as one. A peer that
-    # could not be programmed is visible in the peers tab (activity) and the log.
-    live_peers(configuration, old)
-    return view(row)
+    # Peers of a running server tunnel take effect now, but only for the tunnel
+    # the caller just edited. Other tunnels pending in the draft are left alone;
+    # the outcome is returned as transport feedback, not stored in the version.
+    sync = live_peers(configuration, old, only={scope} if scope else set())
+    return draft_view(row, scope, sync)
 
 
 @router.put("/draft", dependencies=[Depends(admin)])
-def update_draft(body: dict = Body(), db: Session = Depends(get_db)):
+def update_draft(body: dict = Body(), peer_sync: str | None = None, db: Session = Depends(get_db)):
+    scope = peer_sync_scope(body) or peer_sync
     row = draft(db)
     old = row.configuration
     # Same rule as creating a draft: an empty body changes nothing, rather than
@@ -184,8 +211,8 @@ def update_draft(body: dict = Body(), db: Session = Depends(get_db)):
     configuration = materialize_addresses(configuration)
     row.configuration = configuration
     db.commit()
-    live_peers(configuration, old)
-    return view(row)
+    sync = live_peers(configuration, old, only={scope} if scope else set())
+    return draft_view(row, scope, sync)
 
 
 @router.post("/draft/validate", dependencies=[Depends(admin)])

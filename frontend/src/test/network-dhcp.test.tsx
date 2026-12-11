@@ -24,7 +24,9 @@ function mockDhcp(leaseResponse: (path: string) => Response) {
   const fetch = vi.fn().mockImplementation((path: string) => Promise.resolve(
     path === "/api/versions"
       ? new Response(JSON.stringify([{ id: 1, status: "draft", configuration: emptyConfiguration }]))
-      : path.startsWith("/api/dhcp/leases")
+      : path === "/api/dhcp/notes"
+        ? new Response(JSON.stringify({ notes: [], revision: 0 }))
+        : path.startsWith("/api/dhcp/leases")
         ? leaseResponse(path)
         : new Response(JSON.stringify({ generated_at: "2026-10-14T10:00:00Z", services: [] })),
   ));
@@ -182,7 +184,7 @@ it("quick DHCP adds to local draft only and saves through the editor", async () 
   await user.click(screen.getByRole("button", { name: "Далее" }));
   expect(screen.getByLabelText("Адресация")).toHaveValue("DHCP");
   expect(fetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
-  await user.click(screen.getByRole("button", { name: "Добавить в черновик" }));
+  await user.click(screen.getByRole("button", { name: "Добавить в настройки" }));
   expect(await screen.findByRole("dialog", { name: /Интерфейс: Провайдер/ })).toBeVisible();
   expect(screen.getByText("Провайдер", { selector: "button" })).toBeInTheDocument();
   expect(fetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
@@ -271,10 +273,31 @@ function leaseFixture(): { configuration: Configuration; leases: DHCPLease[] } {
   return { configuration, leases };
 }
 
-function mockLeasesPage(configuration: Configuration, leases: DHCPLease[]) {
+function mockLeasesPage(
+  configuration: Configuration,
+  leases: DHCPLease[],
+  initialNotes: { mac: string; note: string }[] = [],
+  conflictOnSave = false,
+) {
+  let state = { notes: initialNotes, revision: initialNotes.length ? 1 : 0 };
   const fetch = vi.fn().mockImplementation((path: string, init?: RequestInit) => {
     if (path === "/api/versions") return Promise.resolve(
       new Response(JSON.stringify([{ id: 1, status: "draft", configuration }])));
+    if (path === "/api/dhcp/notes" && !init?.method) return Promise.resolve(
+      new Response(JSON.stringify(state)));
+    if (path.startsWith("/api/dhcp/notes/") && init?.method === "PUT") {
+      if (conflictOnSave) return Promise.resolve(new Response(JSON.stringify({
+        code: "dhcp_notes.revision_conflict", message: "Заметка изменена другой вкладкой", details: [],
+      }), { status: 409 }));
+      const mac = decodeURIComponent(path.split("/").pop()!).toLowerCase();
+      const body = JSON.parse(String(init.body));
+      const kept = state.notes.filter((n) => n.mac.toLowerCase() !== mac);
+      state = {
+        notes: body.note.trim() ? [...kept, { mac, note: body.note.trim() }] : kept,
+        revision: state.revision + 1,
+      };
+      return Promise.resolve(new Response(JSON.stringify(state)));
+    }
     if (path === "/api/dhcp/leases") return Promise.resolve(new Response(JSON.stringify(leases)));
     if (path === "/api/draft") return Promise.resolve(new Response(JSON.stringify({
       id: 2, status: "draft", configuration: JSON.parse(String(init?.body)),
@@ -302,7 +325,7 @@ it("opens leases first, showing the friendly subnet and private-MAC warning", as
   expect(within(dialog).queryByLabelText("Постоянный IP")).toBeNull();
 });
 
-it("saves a client note from the leases tab into the draft", async () => {
+it("saves a client note as metadata without writing or confirming the draft", async () => {
   const { configuration, leases } = leaseFixture();
   const fetch = mockLeasesPage(configuration, leases);
   const user = userEvent.setup();
@@ -310,11 +333,40 @@ it("saves a client note from the leases tab into the draft", async () => {
   await user.click(await screen.findByRole("button", { name: "Заметка для 172.20.1.21" }));
   const dialog = screen.getByRole("dialog", { name: "Заметка клиента" });
   await user.type(within(dialog).getByLabelText("Заметка"), "Телефон Алины");
-  await user.click(within(dialog).getByRole("button", { name: "Сохранить" }));
-  await waitFor(() => expect(fetch.mock.calls.some(([path]) => path === "/api/draft")).toBe(true));
-  const saved = JSON.parse(String(fetch.mock.calls.find(([path]) => path === "/api/draft")![1].body));
-  expect(saved.dhcp_client_notes).toEqual([{ mac: "3c:6a:a7:0d:5e:11", note: "Телефон Алины" }]);
-  expect(saved.dhcp_subnets[0].reservations).toEqual([]);
+  await user.click(within(dialog).getByRole("button", { name: "Сохранить заметку" }));
+  const notePath = `/api/dhcp/notes/${encodeURIComponent("3c:6a:a7:0d:5e:11")}`;
+  const noteCall = () => fetch.mock.calls.find(([path, init]) =>
+    path === notePath && init?.method === "PUT");
+  await waitFor(() => expect(noteCall()).toBeDefined());
+  expect(JSON.parse(String(noteCall()![1].body))).toEqual({
+    note: "Телефон Алины", expected_revision: 0,
+  });
+  // No version write: an unrelated pending subnet edit stays untouched.
+  expect(fetch.mock.calls.some(([path]) => path === "/api/draft")).toBe(false);
+  expect(await screen.findByText("Телефон Алины")).toBeVisible();
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+});
+
+it("shows notes loaded from the metadata API in the leases table", async () => {
+  const { configuration, leases } = leaseFixture();
+  mockLeasesPage(configuration, leases, [{ mac: leases[0].mac, note: "Телефон Алины" }]);
+  render(<MemoryRouter><RouterProvider><DHCP /></RouterProvider></MemoryRouter>);
+  expect(await screen.findByRole("button", { name: "Заметка для 172.20.1.21" })).toBeVisible();
+  expect(screen.getByText("Телефон Алины")).toBeVisible();
+  expect(configuration.dhcp_client_notes ?? []).toEqual([]);
+});
+
+it("surfaces a revision conflict when another session changed the notes", async () => {
+  const { configuration, leases } = leaseFixture();
+  mockLeasesPage(configuration, leases, [], true);
+  const user = userEvent.setup();
+  render(<MemoryRouter><RouterProvider><DHCP /></RouterProvider></MemoryRouter>);
+  await user.click(await screen.findByRole("button", { name: "Заметка для 172.20.1.21" }));
+  const dialog = screen.getByRole("dialog", { name: "Заметка клиента" });
+  await user.type(within(dialog).getByLabelText("Заметка"), "Конфликтующая");
+  await user.click(within(dialog).getByRole("button", { name: "Сохранить заметку" }));
+  expect(await screen.findByText(/dhcp_notes.revision_conflict/)).toBeVisible();
+  expect(screen.getByRole("dialog", { name: "Заметка клиента" })).toBeVisible();
 });
 
 it("binds a lease with the current address and keeps the row in the list", async () => {

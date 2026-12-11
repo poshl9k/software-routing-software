@@ -17,7 +17,8 @@ Method = Literal["apply_version", "confirm_version", "rollback", "status",
                  "engine_status", "engine_control", "clash_connections", "clash_close",
                  "clash_logs", "clash_proxies", "clash_select", "clash_delay",
                  "subscription_preview", "subscription_refresh", "set_panel_domain",
-                 "set_master_bridge_publication", "master_bridge_publication_status"]
+                 "set_master_bridge_publication", "master_bridge_publication_status",
+                 "hot_edit"]
 
 
 class ApplyParams(Model):
@@ -150,6 +151,22 @@ class SubscriptionRefreshParams(SubscriptionPreviewParams):
     current_members: tuple[ProxyOutbound, ...]
 
 
+class HotEditParams(Model):
+    """Object-level request: the agent owns the snapshot and the target.
+
+    Only the confirmed base id and the one changed object cross the boundary.
+    The agent loads the base from its own DB, reconstructs the bounded edit
+    with the shared helper, and derives ``after``, ``status``, the version id
+    and the target engine. A web process that supplies those itself is either
+    buggy or hostile, so none of them are fields here.
+    """
+    kind: Literal["dhcp_reservation", "site"]
+    base_version_id: VersionID
+    before: dict[str, Any]
+    after: dict[str, Any]
+    subnet_id: Annotated[int, Field(strict=True, ge=1, le=4294967294)] | None = None
+
+
 PARAMS = {"apply_version": ApplyParams, "confirm_version": ConfirmParams,
           "rollback": EmptyParams, "status": EmptyParams,
           "diag_ping": PingParams, "diag_traceroute": HostParams,
@@ -169,7 +186,8 @@ PARAMS = {"apply_version": ApplyParams, "confirm_version": ConfirmParams,
           "subscription_refresh": SubscriptionRefreshParams,
           "set_panel_domain": PanelDomainParams,
           "set_master_bridge_publication": MasterBridgePublicationParams,
-          "master_bridge_publication_status": EmptyParams}
+          "master_bridge_publication_status": EmptyParams,
+          "hot_edit": HotEditParams}
 
 
 class RPCRequest(Model):

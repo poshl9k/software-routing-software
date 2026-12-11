@@ -20,6 +20,7 @@ import type {
   RuntimeEngine, RuntimeConnections, RuntimeLogEntry, RuntimeProxies, RuntimeProxyDelay,
   Tariff, Subscription, TunnelAvailability,
 } from "./types";
+import type { HotEditRequest, HotEditResponse } from "./hotEdit";
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -130,6 +131,10 @@ export const api = {
     }),
   deleteDraft: () => request<void>("/api/draft", { method: "DELETE" }),
   apply: (body: ApplyRequest) => post<ApplyResult>("/api/apply", body),
+  /** One object-level hot edit from a confirmed base. Never a whole document
+   * and never a fallback to `apply` — see src/hotEdit.ts for the shared contract. */
+  configHotEdit: (body: HotEditRequest) =>
+    post<HotEditResponse>("/api/config/hot-edit", body),
   applyStatus: (signal?: AbortSignal) =>
     request<ApplyMarker | null>("/api/apply/status", { signal }),
   confirm: (version_id: number) =>

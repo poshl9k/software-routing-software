@@ -14,7 +14,7 @@ import threading
 from urllib.parse import urlsplit
 
 from pydantic import ValidationError
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.orm import Session
 
 from .apply import (ApplyEngine, ApplyError, ApplyResult, APPLIED_DIR,
@@ -402,6 +402,7 @@ def make_handlers(engine, database, updater=None, runtime_engine=None, clash_cli
             raise ApplyError('nft.unavailable') from None
 
     def apply_version(version_id, safe_mode=False, confirmation_timeout=180):
+        recover_hot_edit()
         with Session(database) as db:
             row = db.get(ConfigurationRow, version_id)
             if row is None:
@@ -416,6 +417,7 @@ def make_handlers(engine, database, updater=None, runtime_engine=None, clash_cli
             return result
 
     def confirm_version(version_id):
+        recover_hot_edit()
         with Session(database) as db:
             row = db.get(ConfigurationRow, version_id)
             if row is None:
@@ -428,6 +430,80 @@ def make_handlers(engine, database, updater=None, runtime_engine=None, clash_cli
             row.status = 'confirmed'
             db.commit()
             return result
+
+    def recover_hot_edit():
+        """Reconcile a hot edit interrupted between host mutation and DB commit.
+
+        The journal is durable and survives a reboot. If the DB row for the
+        new version is there and matches, the commit won and only the journal
+        needs clearing; otherwise the host is ahead of the DB and is restored
+        to the base. Any unreadable journal raises and fails closed.
+        """
+        record = None
+        if engine is not None and getattr(engine, 'fs', None) is not None:
+            reader = getattr(engine, 'hot_journal', None)
+            if callable(reader):
+                record = reader()
+        if record is None:
+            return
+        after = record['after_snapshot']
+        with Session(database) as db:
+            row = db.get(ConfigurationRow, after['id'])
+            committed = (row is not None and row.status == 'confirmed'
+                         and row.configuration.model_dump(mode='json') == after['configuration'])
+        if committed:
+            engine.finish_hot_edit()
+        else:
+            engine.compensate_hot_edit()
+
+    def hot_edit(kind, base_version_id, before, after, subnet_id=None):
+        # The trusted process loads the confirmed snapshot from its own DB and
+        # reconstructs ONE bounded object edit with the shared pure helper.
+        # No after-document, status, target or version id is accepted from the
+        # web: each is derived below. BEGIN IMMEDIATE serialises concurrent
+        # callers and re-checks the base inside the same transaction.
+        from ..db import save_version
+        from ..hot_edit import ObjectEdit, build_bounded_edit
+        from ..schema import ConfigurationVersion
+        recover_hot_edit()
+        with Session(database) as db:
+            db.execute(text("BEGIN IMMEDIATE"))
+            try:
+                base = db.get(ConfigurationRow, base_version_id)
+                if base is None or base.status != 'confirmed':
+                    raise ApplyError('hot_edit.base_not_confirmed')
+                latest = db.scalar(
+                    select(ConfigurationRow.id)
+                    .where(ConfigurationRow.status == 'confirmed')
+                    .order_by(ConfigurationRow.id.desc()).limit(1))
+                if latest != base.id:
+                    raise ApplyError('hot_edit.drift')
+                if db.scalar(select(ConfigurationRow.id).where(
+                        ConfigurationRow.status == 'draft')) is not None:
+                    raise ApplyError('hot_edit.draft_exists')
+
+                bounded = build_bounded_edit(
+                    base.configuration, ObjectEdit(kind, before, after, subnet_id))
+                before_snapshot = base.snapshot().model_dump(mode='json')
+                next_id = (db.scalar(select(func.max(ConfigurationRow.id))) or 0) + 1
+                after_snapshot = {
+                    'id': next_id,
+                    'status': 'confirmed',
+                    'profile': base.profile,
+                    'configuration': bounded.configuration.model_dump(mode='json'),
+                }
+                result = engine.hot_edit(before_snapshot, after_snapshot, bounded.target)
+                save_version(db, ConfigurationVersion.model_validate(after_snapshot))
+                db.commit()
+            except Exception:
+                # Runtime and host files may already be mutated: restore from
+                # the durable journal before reporting the failure.
+                engine.compensate_hot_edit()
+                db.rollback()
+                raise
+        # Commit succeeded — only now is it safe to drop the recovery record.
+        engine.finish_hot_edit()
+        return {**result, 'kind': kind}
 
     def status():
         from .rollback_check import check_deadline
@@ -635,8 +711,17 @@ def make_handlers(engine, database, updater=None, runtime_engine=None, clash_cli
             return {'publication_state': 'unavailable'}
         return publication_status(engine.fs, APPLIED_DIR / 'caddy.conf')
 
+    # Startup reconciliation: an interrupted hot edit must never leave the
+    # host ahead of the DB (or block every later apply) after a crash/reboot.
+    recover_hot_edit()
+
+    def rollback():
+        recover_hot_edit()
+        return engine.rollback('requested')
+
     return {'apply_version': apply_version, 'confirm_version': confirm_version,
-            'rollback': lambda: engine.rollback('requested'), 'status': status,
+            'hot_edit': hot_edit,
+            'rollback': rollback, 'status': status,
             'diag_ping': diag_ping, 'diag_traceroute': diag_traceroute,
             'nft_counters': nft_counters, 'list_interfaces': list_interfaces,
             'list_addresses': list_addresses, 'management': management, 'profile': profile,

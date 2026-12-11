@@ -1,4 +1,7 @@
+from types import SimpleNamespace
+
 import pytest
+from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine
 from sqlalchemy.pool import StaticPool
@@ -7,6 +10,15 @@ from vs_router.db import Base
 from vs_router.api.auth import current_user
 from vs_router.api.errors import APIError
 from vs_router.api import runtime
+
+
+def test_runtime_mutations_require_admin_reads_still_require_only_session():
+    from vs_router.api.auth import admin
+    for route in runtime.router.routes:
+        assert isinstance(route, APIRoute)
+        checks = {dependency.call for dependency in route.dependant.dependencies}
+        assert current_user in checks
+        assert (admin in checks) == ('POST' in route.methods), route.path
 
 
 @pytest.fixture
@@ -21,12 +33,21 @@ async def test_runtime_routes_auth_validation_no_store(monkeypatch):
     app = create_app(db)
     async with AsyncClient(transport=ASGITransport(app=app), base_url='https://router.test') as client:
         assert (await client.get('/api/runtime/engine')).status_code == 401
-        app.dependency_overrides[current_user] = lambda: object()
+        principal = SimpleNamespace(role='operator')
+        app.dependency_overrides[current_user] = lambda: principal
         calls = []
         def agent_call(method, params):
             calls.append((method, params.model_dump()))
             return {'ok': True}
         monkeypatch.setattr(runtime, 'agent_call', agent_call)
+        for path, body in [('/api/runtime/engine/restart', None),
+                           ('/api/runtime/connections/abc/close', None),
+                           ('/api/runtime/proxies/group/select', {'name': 'node'})]:
+            denied = await client.post(path, json=body)
+            assert denied.status_code == 403
+        assert not calls
+        assert (await client.get('/api/runtime/engine')).status_code == 200
+        principal.role = 'admin'
         routes = [('get', '/api/runtime/engine', None, 'engine_status', {}),
                   ('post', '/api/runtime/engine/restart', None, 'engine_control', {'action': 'restart'}),
                   ('get', '/api/runtime/connections', None, 'clash_connections', {}),

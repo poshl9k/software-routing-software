@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -156,26 +156,28 @@ describe("screens", () => {
     ))));
     open("/apply");
     expect(await screen.findByText("operator")).toBeVisible();
-    for (const name of ["Применить", "Подтвердить изменения", "Откатить сейчас", "Сбросить черновик"])
+    for (const name of ["Применить", "Подтвердить изменения", "Откатить сейчас", "Отменить неприменённые изменения"])
       expect(screen.getByRole("button", { name })).toBeDisabled();
     expect(fetch.mock.calls.some(([path]) => path === "/api/apply/status")).toBe(false);
   });
   it("reports failed draft deletion and retains the draft", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     const fetch = mockApi();
     fetch.mockImplementation((path: string, init?: RequestInit) => Promise.resolve(new Response(JSON.stringify(
       path === "/api/versions" ? versions :
       path === "/api/auth/me" ? { id: 1, username: "admin", role: "admin" } :
       path === "/api/apply/status" ? null :
       path === "/api/draft" && init?.method === "DELETE" ? {
-        code: "draft.unavailable", message: "Черновик не удалён", details: [],
+        code: "draft.unavailable", message: "Не удалось отменить изменения", details: [],
       } : path.startsWith("/api/diff") ? { changes: [], summary: [] } : [],
     ), { status: path === "/api/draft" && init?.method === "DELETE" ? 503 : 200 })));
     open("/apply");
     await screen.findByText("admin");
-    await userEvent.click(screen.getByRole("button", { name: "Сбросить черновик" }));
-    expect((await screen.findAllByText(/Черновик не удалён/))[0]).toBeVisible();
-    expect(screen.getByRole("button", { name: "Сбросить черновик" })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "Отменить неприменённые изменения" }));
+    await userEvent.click(within(screen.getByRole("dialog", { name: "Отменить неприменённые изменения?" }))
+      .getByRole("button", { name: "Отменить изменения" }));
+    expect((await screen.findAllByText(/Не удалось отменить изменения/))[0]).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Отменить неприменённые изменения" })).toBeEnabled();
   });
   it("drops version and apply state when the admin signs out", async () => {
     mockApi();
@@ -248,7 +250,7 @@ describe("screens", () => {
       ),
     );
     open("/");
-    expect(await screen.findByText(/есть не применённые изменения/)).toBeVisible();
+    expect((await screen.findAllByText(/Есть изменения, ожидающие применения/))[0]).toBeVisible();
     expect(screen.getByText(/Состояние агента здесь не показано/)).toBeVisible();
   });
   it("restores pending apply from the agent marker after opening the page", async () => {
@@ -296,7 +298,7 @@ describe("screens", () => {
     ))));
     open("/");
     expect(await screen.findByRole("button", { name: /Подтвердить ·/ })).toBeEnabled();
-    expect(screen.getByRole("link", { name: /Конфигурация: ожидается подтверждение.*Открыть применение/ })).toHaveAttribute("href", "/apply");
+    expect(screen.getByRole("link", { name: /Конфигурация: ожидается подтверждение.*Открыть проверку/ })).toHaveAttribute("href", "/apply");
     expect(screen.getByText("Ожидается подтверждение").closest('[aria-live="polite"]')).toBeInTheDocument();
     expect(screen.getByText(/Осталось \d\d:\d\d/).closest("[aria-live]")).toBeNull();
     expect(screen.queryByRole("button", { name: "Применить" })).not.toBeInTheDocument();
@@ -446,10 +448,7 @@ describe("screens", () => {
     const user = userEvent.setup();
     open("/apply");
     const applyButtons = () =>
-      screen
-        .getAllByRole("button", { name: "Применить" })
-        // The Apply screen's own button comes after the topbar one in the DOM.
-        .slice(-1);
+      screen.getAllByRole("button", { name: "Применить" });
     await waitFor(() => expect(applyButtons()[0]).toBeEnabled());
     const safe = await screen.findByRole("switch", {
       name: "Безопасная настройка",
@@ -457,6 +456,10 @@ describe("screens", () => {
     await waitFor(() => expect(safe).toBeEnabled());
     await user.click(safe);
     await user.click(applyButtons()[0]);
+    await user.click(
+      within(screen.getByRole("dialog", { name: "Применить изменения?" }))
+        .getByRole("button", { name: "Применить" }),
+    );
     expect(await screen.findByRole("timer")).toHaveTextContent(
       /0[23]:[0-5][0-9]/,
     );
@@ -488,8 +491,12 @@ describe("screens", () => {
     ))));
     open("/apply");
     expect(await screen.findByText(/Первое применение выполняется без автоотката/)).toBeVisible();
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Применить" }).at(-1)).toBeEnabled());
-    await userEvent.click(screen.getAllByRole("button", { name: "Применить" }).at(-1)!);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Применить" })).toBeEnabled());
+    await userEvent.click(screen.getByRole("button", { name: "Применить" }));
+    await userEvent.click(
+      within(screen.getByRole("dialog", { name: "Применить изменения?" }))
+        .getByRole("button", { name: "Применить" }),
+    );
     await waitFor(() => {
       const call = fetch.mock.calls.find(([path]) => path === "/api/apply");
       expect(call).toBeDefined();

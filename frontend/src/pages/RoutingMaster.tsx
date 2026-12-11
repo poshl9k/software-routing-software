@@ -35,7 +35,7 @@ import { Toggle } from "../components/Toggle";
 import { Card } from "../components/Card";
 import { ExpertDisclosure } from "../components/ExpertDisclosure";
 import { ValueTabs } from "../components/Tabs";
-import { useConfiguration, useApplyCommands } from "../state";
+import { useConfiguration } from "../state";
 import { SegmentEditor } from "./SegmentEditor";
 import { DnsPolicyDialog } from "./TProxyDnsPolicy";
 import { useDraftEditor } from "../hooks/useDraftEditor";
@@ -1038,7 +1038,6 @@ function OrderView({ configuration, rules, final, disabled, onEdit }: {
 export default function RoutingMasterPage() {
   const { configuration, error: apiError, user, versions, busy, saveDraft, setNotice } = useConfiguration();
   const catalog = useQuery({ queryKey: queryKeys.presetCatalog(), queryFn: api.presetCatalog });
-  const apply = useApplyCommands();
   const navigate = useNavigate();
   const editor = useDraftEditor<RoutingRule[]>();
   const [mode, setMode] = useState<MasterMode>("segments");
@@ -1049,7 +1048,7 @@ export default function RoutingMasterPage() {
   const [deleting, setDeleting] = useState<{ index: number; name: string } | null>(null);
   const [captureBusy, setCaptureBusy] = useState(false);
   const [captureError, setCaptureError] = useState<unknown>(null);
-  const [saveIntent, setSaveIntent] = useState<"draft" | "apply" | null>(null);
+  const [saveIntent, setSaveIntent] = useState<"draft" | "review" | null>(null);
   const saveLock = useRef(false);
   // The operator may type a name of their own; then the automatic one stops
   // following the destination.
@@ -1105,15 +1104,14 @@ export default function RoutingMasterPage() {
     setStep(0);
     setRule(emptyRule());
     setNameEdited(false);
-    if (intent === "apply") {
-      // Reuse the same command, preferences, guards and shared observation as
-      // the topbar. The Apply screen alone presents confirmation/countdown.
-      void apply.command("apply", saved.id);
+    if (intent === "review") {
+      // Saving only records settings in the panel. The review screen owns the
+      // one apply command, so the wizard never sends one on its own.
       navigate("/apply");
     }
-  }, [saveIntent, editor.saving, editor.error, editor.isEdit, versions, apply, navigate]);
+  }, [saveIntent, editor.saving, editor.error, editor.isEdit, versions, navigate]);
 
-  const saveWizard = (intent: "draft" | "apply") => {
+  const saveWizard = (intent: "draft" | "review") => {
     if (disabled || !wizardValid || saveLock.current) return;
     saveLock.current = true;
     setSaveIntent(intent);
@@ -1132,7 +1130,7 @@ export default function RoutingMasterPage() {
     setCaptureBusy(true);
     setCaptureError(null);
     try {
-      const saved = await saveDraft({ ...configuration,
+      await saveDraft({ ...configuration,
         routing_rules: editor.value ?? configuration.routing_rules,
         // The contour also needs a resolver listener on every captured segment;
         // without it the generator refuses with `tproxy.dns_split_missing_listener`.
@@ -1140,7 +1138,7 @@ export default function RoutingMasterPage() {
           ? { ...configuration.dns, interfaces: [...configuration.dns.interfaces, name] }
           : configuration.dns,
         tproxy: { ...configuration.tproxy, enabled: ingress.length > 0, ingress_interfaces: ingress } });
-      setNotice(`Черновик v${saved.id} сохранён`);
+      setNotice("Изменения сохранены. Примените их после проверки.");
     } catch (error) {
       setCaptureError(error);
     } finally {
@@ -1227,8 +1225,8 @@ export default function RoutingMasterPage() {
                 : "Имя уже занято другим правилом"}
               onChange={(name) => { setNameEdited(true); change({ name }); }} />
             <FormWide><InfoNote severity="warning">
-              Сохранение записывает только черновик. Изменения не действуют до отдельного применения.
-              «Сохранить и применить» запускает общее применение всего черновика и открывает страницу «Применение».
+              Сохранение записывает настройки в панель. Роутер не меняется до отдельного применения.
+              «Сохранить и проверить» открывает обзор изменений без команды роутеру.
             </InfoNote></FormWide>
           </FormGrid>}
         </EditorFieldset>
@@ -1240,10 +1238,10 @@ export default function RoutingMasterPage() {
           }}>Далее</Button>}
         </FormActions>
         {step === 3 && <EditorFooter saving={editor.saving || saveIntent !== null}
-          valid={wizardValid && !readOnly && !busy} saveLabel="Сохранить черновик"
+          valid={wizardValid && !readOnly && !busy} saveLabel="Сохранить изменения"
           cancel={() => { editor.cancel(); resetWizard(); }} save={() => saveWizard("draft")}
-          action={<Button variant="outlined" disabled={!wizardValid || disabled || apply.active || !apply.timeoutValid}
-            onClick={() => saveWizard("apply")}>Сохранить и применить</Button>} />}
+          action={<Button variant="outlined" disabled={!wizardValid || disabled}
+            onClick={() => saveWizard("review")}>Сохранить и проверить</Button>} />}
       </Card>
       <Card title="Что будет дальше">
         <div className="routing-table-wide"><DataTable heads={["Порядок", "Кто / правило", "Условие", "Куда"]}

@@ -56,13 +56,39 @@ class ServiceStatus:
                 return {'name': name, 'state': 'running', 'detail': None}
             if result.returncode == 3 and not tunnel:
                 return {'name': name, 'state': 'stopped', 'detail': 'Служба остановлена'}
-            if result.returncode == 3 and tunnel:
-                # An inactive userspace unit does not prove a kernel WG link is down.
-                return {'name': name, 'state': 'unknown', 'detail': 'Состояние туннеля не определено'}
+            if tunnel:
+                # A tunnel the agent runs in-kernel has no active unit at all:
+                # `configure_kernel` creates the link itself, so systemd can
+                # never answer for it. Probe the device instead of leaving the
+                # row unknown forever; a userspace daemon removes its own TUN
+                # device when it dies, so an existing device is a live tunnel.
+                if self._device_serving(name.partition(':')[2]):
+                    return {'name': name, 'state': 'running',
+                            'detail': 'Туннель поднят в ядре'}
+                return {'name': name, 'state': 'stopped',
+                        'detail': 'Интерфейс туннеля не поднят'}
         except Exception:
             # A failed probe cannot establish that the process is running.
             pass
         return {'name': name, 'state': 'unknown', 'detail': 'Не удалось определить состояние службы'}
+
+    def _device_serving(self, interface):
+        """True when the applied tunnel's device exists and answers its tool.
+
+        Read-only, and scoped to interfaces the panel itself applied (the same
+        manifest owner the activity probe uses), so a hand-made device cannot
+        be reported as a managed tunnel.
+        """
+        protocol = tunnel_interfaces(self.fs).get(interface)
+        if protocol is None:
+            return False
+        try:
+            if self.executor.run(['ip', 'link', 'show', 'dev', interface], 5).returncode:
+                return False
+            tool = 'awg' if protocol == 'awg' else 'wg'
+            return self.executor.run([tool, 'show', interface], 5).returncode == 0
+        except Exception:
+            return False
 
     def __call__(self):
         from .singbox_service import SINGBOX_UNIT
@@ -285,13 +311,19 @@ class UnboundReloader:
 class KeaReloader:
     def __init__(self, executor=None, filesystem=None, http_client=None,
                  config_path=Path('/etc/kea/kea-dhcp4.conf'),
-                 password_path=Path('/etc/kea/kea-api-password')):
+                 password_path=Path('/etc/kea/kea-api-password'),
+                 allow_restart=True):
         self.executor = executor or SubprocessExecutor()
         self.fs = filesystem or LocalFileSystem()
         # Do not send localhost credentials through environment-configured proxies.
         self.http_client = http_client or build_opener(ProxyHandler({})).open
         self.config_path = config_path
         self.password_path = password_path
+        # The general apply still repairs an old seed config that started
+        # without its control socket. A narrow hot edit must never restart Kea:
+        # it cannot prove that a restart is safe for current leases/clients,
+        # so it refuses instead (docs/router-hot-edit-contract.md).
+        self.allow_restart = allow_restart
 
     def __call__(self, path):
         try:
@@ -302,9 +334,6 @@ class KeaReloader:
             raise ApplyError('kea.api_password_missing') from exc
         if not password:
             raise ApplyError('kea.api_password_missing')
-        self.fs.write(self.config_path, self.fs.read(path))
-        # Debian runs DHCPv4 as _kea; directory /etc/kea remains restricted.
-        checked(self.executor, ['chmod', '0644', str(self.config_path)])
         token = base64.b64encode(f'kea-api:{password}'.encode()).decode()
         request = Request('http://127.0.0.1:8000/',
                           data=json.dumps({'command': 'config-reload', 'service': ['dhcp4']}).encode(),
@@ -326,16 +355,35 @@ class KeaReloader:
                     and type(result[0].get('result')) is int
                     and result[0]['result'] == 0)
 
+        if not self.allow_restart:
+            # Prove the control channel works *before* writing anything: a
+            # narrow edit must leave both file and live process untouched when
+            # Kea cannot accept config-reload (no silent restart fallback).
+            probe = Request('http://127.0.0.1:8000/',
+                            data=json.dumps({'command': 'config-get'}).encode(),
+                            headers={'Content-Type': 'application/json',
+                                     'Authorization': f'Basic {token}'},
+                            method='POST')
+            try:
+                with self.http_client(probe, timeout=15) as response:
+                    if response.status != 200 or not succeeded(json.load(response)):
+                        raise ApplyError('kea.reload_unsupported')
+            except (OSError, URLError, ValueError) as exc:
+                raise ApplyError('kea.reload_unsupported') from exc
+
+        # Debian runs DHCPv4 as _kea; directory /etc/kea remains restricted.
+        self.fs.write(self.config_path, self.fs.read(path))
+        checked(self.executor, ['chmod', '0644', str(self.config_path)])
         result = reload()
         if succeeded(result):
             return
         # An older seed config started DHCP without its Unix control socket. The
         # first panel config already contains the socket, but config-reload cannot
-        # reach the old process to activate it. Restart once from the validated
-        # installed config, then use the normal control channel from then on.
+        # reach the old process to activate it. A general apply restarts once;
+        # a narrow hot edit never does (it refused above before any write).
         text = result[0].get('text', '') if (isinstance(result, list) and len(result) == 1
                                              and isinstance(result[0], dict)) else ''
-        if isinstance(text, str) and 'unable to forward command' in text:
+        if self.allow_restart and isinstance(text, str) and 'unable to forward command' in text:
             checked(self.executor, ['systemctl', 'restart', 'kea-dhcp4-server'])
             if succeeded(reload()):
                 return

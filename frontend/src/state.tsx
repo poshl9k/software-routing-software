@@ -250,10 +250,10 @@ export interface ApplyCommands {
 }
 
 /**
- * Apply/confirm/rollback commands shared by the Apply screen and the topbar
- * button. The state is per-instance, except busy/uncertain/applyState which
- * live in the router context: two instances cannot double-fire (busy gates),
- * and the pending observation is visible from both.
+ * Apply/confirm/rollback commands. The Apply screen owns the single `apply`
+ * command and its confirmation dialog; the topbar only confirms a pending apply.
+ * Busy/uncertain/applyState live in the router context, so two instances
+ * cannot double-fire.
  */
 export function useApplyCommands(
   draftIdOverride?: number | "",

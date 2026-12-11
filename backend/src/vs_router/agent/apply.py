@@ -27,6 +27,9 @@ CONFIRMED_DIR = Path('/etc/vs-router/confirmed')
 MARKER_PATH = Path('/run/vs-router/marker.json')
 # /run is volatile: retain the same journal across host reboots.
 JOURNAL_PATH = Path('/etc/vs-router/marker.json')
+# Durable intent record for one hot edit: written before the first host
+# mutation and cleared only after the new version is committed to the DB.
+HOT_JOURNAL_PATH = Path('/etc/vs-router/hot-edit.json')
 logger = logging.getLogger(__name__)
 #: Phase (and reload) order. Interfaces come first: the addresses a service
 #: binds to may be created by this very version (a trunk with VLAN
@@ -50,6 +53,15 @@ VALIDATORS = {'nftables': ['nft', '-c', '-f'], 'unbound': ['unbound-checkconf'],
 PHASE_TOOLS = {'kea': 'kea-dhcp4'}
 #: A phase that is dropped must fail loudly when the configuration needs it.
 PHASE_REQUIRED = {'kea': lambda configuration: bool(configuration.dhcp_subnets)}
+#: Phases whose reload may be skipped when the staged bytes are byte-identical
+#: to both the confirmed snapshot and the live file, with extra live-state
+#: proofs below. SSH close/reopen, networkd rebinding, Unbound/Caddy reloads
+#: and DDNS are deliberately NOT skippable: byte equality cannot prove that an
+#: interface policy, listener or dependent service survived a reboot/rollback,
+#: and a general apply must reconcile them. The narrow one-object path is the
+#: hot-edit endpoint, which never runs the general apply at all.
+SKIPPABLE = ('nftables', 'wireguard', 'tproxy_guards',
+             'tproxy_interception', 'subscriber_peers', 'singbox')
 
 
 def host_files(which=shutil.which):
@@ -301,7 +313,8 @@ def native_srs_validator(executor=None, binary=None):
 class ApplyEngine:
     def __init__(self, *, executor=None, filesystem=None, clock: Clock = time.time,
                  validators=None, reload_commands=None, panel_probe: Callable | None = None,
-                 management_provider=None, ssh_controller=None, files=None):
+                 management_provider=None, ssh_controller=None, files=None,
+                 hot_reload_commands=None):
         self.executor = executor or SubprocessExecutor()
         self.fs = filesystem or LocalFileSystem()
         self.clock = clock
@@ -310,6 +323,8 @@ class ApplyEngine:
         self.files = FILES if files is None else files
         self.validators = VALIDATORS if validators is None else validators
         self.reload_commands = reload_commands or {}
+        # Narrow hot-edit reloaders (Kea is forced to a no-restart variant).
+        self.hot_reload_commands = hot_reload_commands or {}
         self.panel_probe = panel_probe
         self.probe_attempts = 10
         self.probe_interval = 0.5
@@ -331,6 +346,51 @@ class ApplyEngine:
     def marker(self, data):
         self.fs.write(JOURNAL_PATH, json.dumps(data))
         self.fs.write(MARKER_PATH, json.dumps(data))
+
+    # --- Durable hot-edit journal -------------------------------------------
+    def hot_journal(self):
+        """Return the in-flight hot-edit record, or None when none exists."""
+        try:
+            return json.loads(self.fs.read(HOT_JOURNAL_PATH))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as exc:
+            raise ApplyError('hot_edit.journal_unreadable') from exc
+
+    def finish_hot_edit(self):
+        """Clear the journal only after the new version is committed to the DB."""
+        self.fs.remove(HOT_JOURNAL_PATH)
+
+    def _hot_restore(self, record):
+        """Restore host files, snapshots, marker and the live service."""
+        target = record['target']
+        applied_path = APPLIED_DIR / record['filename']
+        original = record['original_content']
+        self.fs.write(applied_path, original)
+        self.fs.write(CONFIRMED_DIR / record['filename'], original)
+        self.fs.write(APPLIED_DIR / 'snapshot.json', json.dumps(record['before_snapshot']))
+        self.fs.write(CONFIRMED_DIR / 'snapshot.json', json.dumps(record['backup']))
+        if record.get('marker') is None:
+            self.fs.remove(MARKER_PATH)
+            self.fs.remove(JOURNAL_PATH)
+        else:
+            self.marker(record['marker'])
+        reloader = self._hot_reloader(target)
+        if reloader is not None:
+            try:
+                reloader(applied_path)
+            except Exception:
+                # Journal is deliberately left in place: a failed restore must
+                # fail closed until an operator resolves it.
+                raise ApplyError('hot_edit.rollback_failed') from None
+
+    def compensate_hot_edit(self):
+        """Undo an in-flight hot edit (DB commit failed or process crashed)."""
+        record = self.hot_journal()
+        if record is None:
+            return
+        self._hot_restore(record)
+        self.finish_hot_edit()
 
     def reload_service(self, name):
         command = self.reload_commands.get(name)
@@ -576,8 +636,7 @@ class ApplyEngine:
         # authority for a no-op; rollback calls _install without trusted_files.
         unchanged = set()
         if trusted_files is not None and trusted_phases is not None:
-            for name in ('nftables', 'wireguard', 'tproxy_guards',
-                         'tproxy_interception', 'subscriber_peers', 'singbox'):
+            for name in SKIPPABLE:
                 if name not in files or trusted_phases.get(name) != 'applied':
                     continue
                 path = APPLIED_DIR / files[name]
@@ -619,6 +678,10 @@ class ApplyEngine:
                         trusted_phases.get(tproxy_apply.SINGBOX_PROCESS_STEP) == 'applied')
         # Journal before the first live mutation, so interrupted applications roll back.
         self.marker(marker)
+        # Closing and reopening SSH re-applies the interface policy and can drop
+        # a live operator session, but it is the only way to re-assert that
+        # policy on a general apply. SSH is not in SKIPPABLE: a byte-identical
+        # artifact cannot prove the live policy survived a reboot/rollback.
         if self.ssh_controller is not None:
             self.ssh_controller.close()
         for name, filename in files.items():
@@ -1118,6 +1181,194 @@ class ApplyEngine:
                 self._teardown_pppoe()
             return ApplyResult(version.id, 'failed', marker['phases'], marker['error'],
                                reason_service=self._failed_service)
+
+    def _hot_reloader(self, target):
+        custom = (self.hot_reload_commands or {}).get(target)
+        if custom is not None:
+            return custom
+        if target == 'kea':
+            from .services import KeaReloader
+            base = (self.reload_commands or {}).get('kea')
+            kwargs = dict(executor=self.executor, filesystem=self.fs)
+            if base is not None:
+                for attr in ('http_client', 'config_path', 'password_path'):
+                    if hasattr(base, attr):
+                        kwargs[attr] = getattr(base, attr)
+            return KeaReloader(allow_restart=False, **kwargs)
+        return (self.reload_commands or {}).get(target)
+
+    @staticmethod
+    def _hot_target_content(version, target, management):
+        if target == 'kea':
+            return generate_kea(version)
+        if target == 'caddy':
+            return serialize_caddy(generate_caddy_bundle(version, management))
+        raise ApplyError('hot_edit.target_unsupported')
+
+    def _hot_validate(self, name, content, validator):
+        # Validate staged bytes, never the live artifact. Kea's own checker
+        # rejects an interface created by the same apply, so strip interfaces
+        # exactly as the ordinary install path does.
+        staged = PENDING_DIR / ('hot-' + self.files[name] + '.check')
+        self.fs.write(staged, content)
+        try:
+            if name == 'kea' and not callable(validator):
+                config = json.loads(content)
+                dhcp = config.get('Dhcp4')
+                if isinstance(dhcp, dict):
+                    interfaces = dhcp.get('interfaces-config')
+                    if isinstance(interfaces, dict):
+                        interfaces['interfaces'] = []
+                    for subnet in dhcp.get('subnet4', []):
+                        if isinstance(subnet, dict):
+                            subnet.pop('interface', None)
+                self.fs.write(staged, json.dumps(config))
+            result = (validator(name, staged) if callable(validator) else
+                      self.executor.run([*validator, str(staged)], 15))
+            if result.returncode:
+                raise ApplyError('agent.validation_failed')
+        finally:
+            self.fs.remove(staged)
+
+    def hot_edit(self, before_snapshot, after_snapshot, target):
+        """Apply one already-proven narrow edit; touch no other service.
+
+        The privileged caller reconstructs this edit from its own confirmed DB
+        row with the shared pure helper, so ``after_snapshot`` is never taken
+        from the web. The engine re-proves the runtime preconditions here,
+        because it is the process that changes the host: a confirmed baseline
+        that matches the applied files, no pending apply, a supported reloader
+        and a target artifact that really changed. Kea's reloader is forced
+        into its no-restart mode. A durable journal is written before the
+        first mutation and is cleared by the daemon only after the new version
+        is committed; any failure restores the previous host state.
+        """
+        before = ConfigurationVersion.model_validate(before_snapshot)
+        after = ConfigurationVersion.model_validate(after_snapshot)
+        if before.id >= after.id:
+            raise ApplyError('hot_edit.version_order')
+
+        profile = read_profile()
+        if profile is not None:
+            if after.profile != profile or before.profile != profile:
+                raise ApplyError('configuration.profile_mismatch')
+            available = host_files(which=shutil.which)
+            conflict = capability_conflict(
+                profile, all(name in available for name in PHASE_TOOLS))
+            if conflict is not None:
+                raise ApplyError(conflict)
+
+        marker = self.status()
+        if marker is not None and marker.get('status') not in (
+                'confirmed', 'rolled_back'):
+            raise ApplyError('agent.apply_pending')
+        try:
+            backup = json.loads(self.fs.read(CONFIRMED_DIR / 'snapshot.json'))
+            applied = json.loads(self.fs.read(APPLIED_DIR / 'snapshot.json'))
+        except (OSError, ValueError) as exc:
+            raise ApplyError('agent.no_confirmed_version') from exc
+        # The daemon flips the row to `confirmed` after a successful apply, but
+        # the applied snapshot keeps the status it had when installed (`draft`).
+        # Compare the immutable parts only: id, product marker and configuration.
+        def core(snapshot):
+            return (snapshot.get('id'), snapshot.get('profile'),
+                    snapshot.get('configuration'))
+        if (backup.get('version_id') != before.id
+                or core(backup.get('version_snapshot')) != core(before_snapshot)
+                or core(applied) != core(before_snapshot)
+                or not self._confirmed_snapshot_is_live(backup)):
+            raise ApplyError('hot_edit.drift')
+
+        management = None
+        if self.management_provider is not None:
+            try:
+                from ..management import validate_management, validate_site_bindings
+                management = self.management_provider()
+                if management is None:
+                    raise ApplyError('management.assignment_required')
+                validate_management(after.configuration, management)
+                validate_site_bindings(after, management)
+            except (OSError, ValueError) as exc:
+                raise ApplyError(guard_code(exc)) from exc
+
+        if target not in self.files:
+            raise ApplyError('hot_edit.target_unsupported')
+        reloader = self._hot_reloader(target)
+        if reloader is None:
+            raise ApplyError('hot_edit.target_unsupported')
+        before_content = self._hot_target_content(before, target, management)
+        after_content = self._hot_target_content(after, target, management)
+        if before_content == after_content:
+            raise ApplyError('hot_edit.no_change')
+        filename = self.files[target]
+        applied_path = APPLIED_DIR / filename
+        try:
+            if (self.fs.read(applied_path) != before_content
+                    or backup.get('files', {}).get(target) != before_content):
+                raise ApplyError('hot_edit.drift')
+        except (OSError, UnicodeError) as exc:
+            raise ApplyError('hot_edit.drift') from exc
+
+        validator = self.validators.get(target, VALIDATORS.get(target))
+        self._hot_validate(target, after_content, validator)
+        original = self.fs.read(applied_path)
+        # Durable intent, written before the first live mutation. Any
+        # interruption (exception, DB commit failure or a crash) restores
+        # precisely this state; the journal is cleared only after the DB row
+        # for the new version is committed by the daemon.
+        record = {
+            'target': target,
+            'filename': filename,
+            'original_content': original,
+            'before_snapshot': before_snapshot,
+            'after_snapshot': after_snapshot,
+            'backup': json.loads(json.dumps(backup)),
+            'marker': marker,
+        }
+        self.fs.write(HOT_JOURNAL_PATH, json.dumps(record))
+        try:
+            staged = PENDING_DIR / filename
+            self.fs.write(staged, after_content)
+            self.fs.atomic_move(staged, applied_path)
+            try:
+                reloader(applied_path)
+            except Exception as exc:
+                # Never claim success while the live service may hold the new
+                # config: restore the artifact and re-assert the old state.
+                self.fs.write(applied_path, original)
+                try:
+                    reloader(applied_path)
+                except Exception:
+                    raise ApplyError('hot_edit.rollback_failed') from exc
+                raise
+
+            # Record the new confirmed state so the next general apply keeps the
+            # same trusted baseline and backup/restore carries the edit forward.
+            self.fs.write(APPLIED_DIR / 'snapshot.json', json.dumps(after_snapshot))
+            files = dict(backup.get('files', {}))
+            files[target] = after_content
+            backup['version_id'] = after.id
+            backup['version_snapshot'] = after_snapshot
+            backup['files'] = files
+            self.fs.write(CONFIRMED_DIR / 'snapshot.json', json.dumps(backup))
+            self.fs.write(CONFIRMED_DIR / filename, after_content)
+            if marker is not None:
+                current = dict(marker)
+                current['version_id'] = after.id
+                current['status'] = 'confirmed'
+                current.pop('deadline', None)
+                current.setdefault('phases', {})[target] = 'applied'
+                self.marker(current)
+        except Exception:
+            # Restore host, snapshots and marker from the journal, then clear
+            # it. A failed restore raises rollback_failed and leaves the
+            # journal in place so the next agent operation fails closed.
+            self._hot_restore(record)
+            self.finish_hot_edit()
+            raise
+        # Journal stays in place until the daemon confirms the DB commit.
+        return {'version_id': after.id, 'status': 'confirmed', 'target': target,
+                'phases': {target: 'applied'}}
 
     def confirm_version(self, version_id):
         marker = self.status()

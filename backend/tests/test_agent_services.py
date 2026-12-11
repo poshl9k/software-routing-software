@@ -152,9 +152,32 @@ def test_live_adapters_apply_and_rollback():
     engine = ApplyEngine(filesystem=fs, executor=executor, reload_commands={
         'nftables': NftApply(executor), 'unbound': UnboundReloader(executor, fs),
         'kea': KeaReloader(executor, fs, http)})
-    assert engine.apply_version(snapshot()).status == 'confirmed'
+    # The interface is present from the first version so nftables stays byte
+    # equal: only Kea and Unbound should reload on the second apply.
+    assert engine.apply_version(dict(snapshot(), configuration={
+        'interfaces': [{'name': 'eth1', 'zone': 'lan',
+                        'addresses': ['192.168.10.1/24']}],
+        'dhcp_subnets': [{
+            'id': 1, 'interface': 'eth1', 'subnet': '192.168.10.0/24',
+            'pools': [{'start': '192.168.10.100', 'end': '192.168.10.200'}],
+            'routers': ['192.168.10.1'], 'dns_servers': ['192.168.10.1'],
+            'reservations': [],
+        }],
+    })).status == 'confirmed'
     originals = {name: fs.read(APPLIED_DIR / file) for name, file in FILES.items()}
-    assert engine.apply_version(dict(snapshot(2), configuration={'panel_port': 8443}), True).status == 'pending'
+    changed = {
+        'interfaces': [{'name': 'eth1', 'zone': 'lan',
+                        'addresses': ['192.168.10.1/24']}],
+        'dhcp_subnets': [{
+            'id': 1, 'interface': 'eth1', 'subnet': '192.168.10.0/24',
+            'pools': [{'start': '192.168.10.100', 'end': '192.168.10.200'}],
+            'routers': ['192.168.10.1'], 'dns_servers': ['192.168.10.1'],
+            'reservations': [{'hw_address': 'aa:bb:cc:dd:ee:01',
+                              'ip_address': '192.168.10.20'}],
+        }],
+        'dns': {'records': [{'name': 'host.local', 'value': '192.168.10.20'}]},
+    }
+    assert engine.apply_version(dict(snapshot(2), configuration=changed), True).status == 'pending'
     assert engine.status()['phases'] == dict.fromkeys(FILES, 'applied')
     assert engine.rollback('timeout').status == 'rolled_back'
     assert engine.status()['phases'] == dict(dict.fromkeys(FILES, 'applied'), rollback='rolled_back')

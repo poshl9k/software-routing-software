@@ -637,7 +637,7 @@ export default function Firewall() {
       )}
       {draftDirty && version?.status === "draft" && (
         <p className="sub">
-          Черновик изменён и ожидает применения (экран «Применение»).
+          Изменения сохранены и ожидают применения (экран «Применение»).
         </p>
       )}
     </>

@@ -165,7 +165,7 @@ it("materializes a preview proposal for editing without exposing its secret", as
   await user.click(screen.getByRole("button", { name: "Изменить" }));
   await user.click(screen.getByRole("button", { name: "Просмотр" }));
   await screen.findAllByText("Узел Европа");
-  await user.click(screen.getByRole("button", { name: "Применить предложение" }));
+  await user.click(screen.getByRole("button", { name: "Добавить выбранное" }));
   expect(screen.getByText(/Строка 2: Неподдерживаемый протокол/)).toBeVisible();
   await closeDialog(user);
   await openOutbound(user, "sub_node");

@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..agent.rpc import (EmptyParams, EngineControlParams, ClashCloseParams,
                          ClashLogsParams, ClashSelectParams, ClashDelayParams)
-from .auth import current_user
+from .auth import admin, current_user
 from .errors import APIError, issue
 from .versions import agent_call
 
@@ -39,7 +39,7 @@ def engine_status(response: Response):
     return call(response, 'engine_status', EmptyParams())
 
 
-@router.post('/runtime/engine/{action}')
+@router.post('/runtime/engine/{action}', dependencies=[Depends(admin)])
 def engine_control(action: Action, response: Response):
     return call(response, 'engine_control', EngineControlParams(action=action))
 
@@ -49,7 +49,7 @@ def connections(response: Response):
     return call(response, 'clash_connections', EmptyParams())
 
 
-@router.post('/runtime/connections/{id}/close')
+@router.post('/runtime/connections/{id}/close', dependencies=[Depends(admin)])
 def close(id: ConnectionID, response: Response):
     return call(response, 'clash_close', ClashCloseParams(id=id))
 
@@ -65,7 +65,7 @@ def proxies(response: Response):
     return call(response, 'clash_proxies', EmptyParams())
 
 
-@router.post('/runtime/proxies/{group}/select')
+@router.post('/runtime/proxies/{group}/select', dependencies=[Depends(admin)])
 def select(group: Tag, response: Response, body: SelectBody = Body()):
     return call(response, 'clash_select', ClashSelectParams(group=group, name=body.name))
 

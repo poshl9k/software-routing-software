@@ -223,7 +223,20 @@ def test_rollback_does_not_reload_unchanged_wireguard(pipeline):
     }
     assert engine.apply_version(snapshot()).status == 'confirmed'
 
-    result = engine.apply_version(dict(snapshot(2), configuration={'panel_port': 8443}), True)
+    # A real kea/DNS change: with selective reload an unrelated panel_port edit
+    # changes no artifact, so it would not exercise rollback's kea reload.
+    changed = {
+        'interfaces': [{'name': 'eth1', 'zone': 'lan', 'addresses': ['192.168.10.1/24']}],
+        'dhcp_subnets': [{
+            'id': 1, 'interface': 'eth1', 'subnet': '192.168.10.0/24',
+            'pools': [{'start': '192.168.10.100', 'end': '192.168.10.200'}],
+            'routers': ['192.168.10.1'], 'dns_servers': ['192.168.10.1'],
+            'reservations': [{'hw_address': 'aa:bb:cc:dd:ee:01',
+                              'ip_address': '192.168.10.20'}],
+        }],
+        'dns': {'records': [{'name': 'host.local', 'value': '192.168.10.20'}]},
+    }
+    result = engine.apply_version(dict(snapshot(2), configuration=changed), True)
 
     assert result.status == 'rolled_back'
     assert len(wireguard_reloads) == 1

@@ -218,7 +218,7 @@ it("quick VLAN and bridge stage complete references without a partial write", as
   await user.click(screen.getByRole("button", { name: "Далее" }));
   await user.click(screen.getByRole("button", { name: "Далее" }));
   expect(screen.getByLabelText("Родитель и VLAN ID")).toHaveValue("eth0 · 42");
-  await user.click(screen.getByRole("button", { name: "Добавить в черновик" }));
+  await user.click(screen.getByRole("button", { name: "Добавить в настройки" }));
   await screen.findByRole("dialog", { name: /Интерфейс: vlan42/ });
   await user.click(within(screen.getByRole("dialog", { name: /Интерфейс: vlan42/ })).getByRole("button", { name: "Сохранить" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -230,7 +230,7 @@ it("quick VLAN and bridge stage complete references without a partial write", as
   await user.type(within(screen.getByRole("dialog")).getByLabelText("Системное имя"), "br42");
   await user.click(screen.getByRole("button", { name: "Далее" }));
   await user.click(screen.getByRole("button", { name: "Далее" }));
-  await user.click(screen.getByRole("button", { name: "Добавить в черновик" }));
+  await user.click(screen.getByRole("button", { name: "Добавить в настройки" }));
   const bridgeEditor = await screen.findByRole("dialog", { name: /Интерфейс: br42/ });
   expect(fetch.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
   await user.click(within(bridgeEditor).getByRole("button", { name: "Сохранить" }));
@@ -265,7 +265,7 @@ it("stages an addressless static port as a VLAN parent", async () => {
   await user.click(screen.getByRole("button", { name: "Далее" }));
   await user.click(screen.getByRole("button", { name: "Далее" }));
   expect(screen.getByLabelText("Адресация")).toHaveValue("Без IP-адреса");
-  await user.click(screen.getByRole("button", { name: "Добавить в черновик" }));
+  await user.click(screen.getByRole("button", { name: "Добавить в настройки" }));
 
   const editor = await screen.findByRole("dialog", { name: /Интерфейс: eth0/ });
   await user.click(within(editor).getByRole("button", { name: "Сохранить" }));

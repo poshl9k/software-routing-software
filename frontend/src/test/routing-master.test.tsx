@@ -170,7 +170,7 @@ it("criterion_R3_device_subject_writes_subscriber_and_peer", async () => {
   await user.click(screen.getByRole("button", { name: "Устройство абонента" }));
   await user.click(screen.getByRole("button", { name: "iphone" }));
   await fillWizard(user, { exitKind: "direct", name: "device_rule" });
-  await user.click(screen.getByRole("button", { name: "Сохранить черновик" }));
+  await user.click(screen.getByRole("button", { name: "Сохранить изменения" }));
   await waitFor(() => expect(fetch.mock.calls.some(([path, init]) =>
     path === "/api/draft" && init?.method === "PUT")).toBe(true));
   expect(savedDraft(fetch).routing_rules[0].subject).toEqual({
@@ -226,7 +226,7 @@ it("criterion_R11_rule_set_service_writes_tags_and_declared_source", async () =>
   await user.click(screen.getByRole("button", { name: "Далее" }));
   await user.click(screen.getByRole("button", { name: "Заблокировать" }));
   await user.click(screen.getByRole("button", { name: "Далее" }));
-  await user.click(screen.getByRole("button", { name: "Сохранить черновик" }));
+  await user.click(screen.getByRole("button", { name: "Сохранить изменения" }));
   await waitFor(() => expect(fetch.mock.calls.some(([path, init]) =>
     path === "/api/draft" && init?.method === "PUT")).toBe(true));
   const saved = savedDraft(fetch);
@@ -241,7 +241,7 @@ it("criterion_R6_exit_writes_the_adr_exit_objects", async () => {
   const user = userEvent.setup();
   await openMaster(user);
   await fillWizard(user, { exitKind: "interface", exitValue: "eth0", name: "via_interface" });
-  await user.click(screen.getByRole("button", { name: "Сохранить черновик" }));
+  await user.click(screen.getByRole("button", { name: "Сохранить изменения" }));
   await screen.findByRole("heading", { name: "Шаг 1. Кому маршрутизируем" });
   await openAdvanced(user);
   await user.click(screen.getByRole("button", { name: "+ Правило" }));
@@ -253,7 +253,7 @@ it("criterion_R6_exit_writes_the_adr_exit_objects", async () => {
   await user.click(screen.getByRole("button", { name: "Далее" }));
   await user.clear(screen.getByLabelText("Имя правила"));
   await user.type(screen.getByLabelText("Имя правила"), "via_group");
-  await user.click(screen.getByRole("button", { name: "Сохранить черновик" }));
+  await user.click(screen.getByRole("button", { name: "Сохранить изменения" }));
   await waitFor(() => expect(fetch.mock.calls.some(([path, init]) =>
     path === "/api/draft" && init?.method === "PUT")).toBe(true));
   const rules: RoutingRule[] = savedDraft(fetch).routing_rules;
@@ -266,7 +266,7 @@ it("criterion_R7_save_writes_routing_rules_into_the_draft_and_never_applies", as
   const user = userEvent.setup();
   await openMaster(user);
   await fillWizard(user, { exitKind: "outbound", exitValue: "vless_fr", name: "via_proxy" });
-  await user.click(screen.getByRole("button", { name: "Сохранить черновик" }));
+  await user.click(screen.getByRole("button", { name: "Сохранить изменения" }));
   await waitFor(() => expect(fetch.mock.calls.some(([path, init]) =>
     path === "/api/draft" && init?.method === "PUT")).toBe(true));
   expect(savedDraft(fetch).routing_rules).toEqual([expect.objectContaining({
@@ -385,14 +385,14 @@ it("criterion_S3_18_operator_copy_is_russian", async () => {
   const group = screen.getByRole("group", { name: "Источник трафика" });
   within(group).getAllByRole("button").forEach((button) => expect(button).toHaveTextContent(/[А-Яа-я]/));
   await fillWizard(user);
-  expect(screen.getByRole("button", { name: "Сохранить и применить" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Сохранить и проверить" })).toBeVisible();
   expect(screen.queryByRole("button", { name: /Save|Cancel|Next/ })).not.toBeInTheDocument();
 });
 
 it("criterion_S3_19_tproxy_config_remains_separate_and_unmodified_by_master_save", async () => {
   const configuration = baseConfiguration(); const fetch = setup(configuration);
   const user = userEvent.setup(); await openMaster(user); await fillWizard(user);
-  await user.click(screen.getByRole("button", { name: "Сохранить черновик" }));
+  await user.click(screen.getByRole("button", { name: "Сохранить изменения" }));
   await waitFor(() => expect(savedDraft(fetch).tproxy).toEqual(configuration.tproxy));
   // The legacy TProxy screen was removed; the master save must still leave it untouched.
 });
@@ -458,7 +458,7 @@ it("criterion_S1_add_rule_from_a_segment_opens_the_wizard_past_the_subject_step"
   await user.type(screen.getByLabelText("Свои домены (по одному в строке)"), "example.net");
   await user.click(screen.getByRole("button", { name: "Далее" }));
   await user.click(screen.getByRole("button", { name: "Далее" }));
-  await user.click(screen.getByRole("button", { name: "Сохранить черновик" }));
+  await user.click(screen.getByRole("button", { name: "Сохранить изменения" }));
   await waitFor(() => expect(fetch.mock.calls.some(([path, init]) =>
     path === "/api/draft" && init?.method === "PUT")).toBe(true));
   const saved = savedDraft(fetch).routing_rules as RoutingRule[];
@@ -571,7 +571,7 @@ it("criterion_S3_tunnel_exit_saves_the_source_address_it_binds", async () => {
   await user.click(screen.getByRole("button", { name: "Далее" }));
   await user.clear(screen.getByLabelText("Имя правила"));
   await user.type(screen.getByLabelText("Имя правила"), "via_tunnel");
-  await user.click(screen.getByRole("button", { name: "Сохранить черновик" }));
+  await user.click(screen.getByRole("button", { name: "Сохранить изменения" }));
   await waitFor(() => expect(fetch.mock.calls.some(([path, init]) =>
     path === "/api/draft" && init?.method === "PUT")).toBe(true));
   const rules: RoutingRule[] = savedDraft(fetch).routing_rules;
@@ -595,7 +595,7 @@ it("criterion_S3_interface_exit_saves_source_and_gateway", async () => {
   await user.click(screen.getByRole("button", { name: "Далее" }));
   await user.clear(screen.getByLabelText("Имя правила"));
   await user.type(screen.getByLabelText("Имя правила"), "via_gateway");
-  await user.click(screen.getByRole("button", { name: "Сохранить черновик" }));
+  await user.click(screen.getByRole("button", { name: "Сохранить изменения" }));
   await waitFor(() => expect(fetch.mock.calls.some(([path, init]) =>
     path === "/api/draft" && init?.method === "PUT")).toBe(true));
   const rules: RoutingRule[] = savedDraft(fetch).routing_rules;
@@ -692,7 +692,7 @@ it("criterion_S5_destination_lists_accept_several_lines", async () => {
   await user.paste("exact.example\nother.example");
   await user.click(screen.getByRole("button", { name: "Далее" }));
   await user.click(screen.getByRole("button", { name: "Далее" }));
-  await user.click(screen.getByRole("button", { name: "Сохранить черновик" }));
+  await user.click(screen.getByRole("button", { name: "Сохранить изменения" }));
   await waitFor(() => expect(fetch.mock.calls.some(([path, init]) =>
     path === "/api/draft" && init?.method === "PUT")).toBe(true));
   const rule = savedDraft(fetch).routing_rules[0];
@@ -724,7 +724,7 @@ it("criterion_S5_manual_sources_and_groups_are_wizard_cards", async () => {
   await user.click(within(groups).getByRole("button", { name: "Набор блокировок" }));
   await user.click(screen.getByRole("button", { name: "Далее" }));
   await user.click(screen.getByRole("button", { name: "Далее" }));
-  await user.click(screen.getByRole("button", { name: "Сохранить черновик" }));
+  await user.click(screen.getByRole("button", { name: "Сохранить изменения" }));
   await waitFor(() => expect(fetch.mock.calls.some(([path, init]) =>
     path === "/api/draft" && init?.method === "PUT")).toBe(true));
   const rule = savedDraft(fetch).routing_rules[0];

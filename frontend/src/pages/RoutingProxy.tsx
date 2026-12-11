@@ -276,8 +276,8 @@ function SubscriptionCard({ subscription, editable, canFetch = true, onChange, o
       setAppliedSkipped([]);
       setLastError(null);
       setResultSource(source);
-      setStatus(action === "preview" ? "Просмотр выполнен; черновик не изменён" : "Получено предложение обновления; движок не обновлён");
-      if (action === "refresh" && !onProposal) setStatus("Получено предложение; откройте черновик для сохранения");
+      setStatus(action === "preview" ? "Просмотр выполнен; настройки не изменены" : "Получено предложение обновления; движок не обновлён");
+      if (action === "refresh" && !onProposal) setStatus("Получено предложение; сохраните изменения, чтобы применить");
     } catch (err) {
       setError(err);
       setLastError(err instanceof Error ? err.message : "Недоступно");
@@ -322,10 +322,10 @@ function SubscriptionCard({ subscription, editable, canFetch = true, onChange, o
     <ErrorNotice error={error} />
     <FormActions>
       <Button disabled={busy || !canFetch || !subscriptionValid(subscription)} onClick={() => void run("preview")}>Просмотр</Button>
-      <Button disabled={busy || !canFetch || !subscription.name} onClick={() => void run("refresh")}>Обновить сейчас</Button>
+      <Button disabled={busy || !canFetch || !subscription.name} onClick={() => void run("refresh")}>Проверить обновления</Button>
       <Button disabled={busy || !subscription.name} onClick={() => void loadMembers()}>Участники</Button>
       <Button disabled={busy || !members.length} onClick={() => void checkAll()}>Проверить всё</Button>
-      {editable && proposal && <Button onClick={() => { onProposal?.(proposal.outbounds, proposal.groups); setAppliedSkipped(proposal.skipped); setStatus("Предложение добавлено в черновик; сохраните черновик и примените конфигурацию отдельно"); }}>Применить предложение</Button>}
+      {editable && proposal && <Button onClick={() => { onProposal?.(proposal.outbounds, proposal.groups); setAppliedSkipped(proposal.skipped); setStatus("Предложение добавлено в форму; сохраните изменения и проверьте их перед применением"); }}>Добавить выбранное</Button>}
     </FormActions>
     {proposal && "added" in proposal && <InfoNote>Изменения: добавлено {proposal.added.length}, обновлено {proposal.updated.length}, без изменений {proposal.unchanged.length}, сирот {proposal.orphans.length}.</InfoNote>}
     {proposal && proposal.skipped.length > 0 && <InfoNote>Пропущено: {proposal.skipped.length}. {proposal.skipped.map((row) => `Строка ${row.line}: ${row.reason}`).join("; ")}</InfoNote>}
@@ -393,7 +393,7 @@ function ProxiesView({ settings, readonly }: { settings: ProxySettings; readonly
         <InfoNote>Предпросмотр и ручной запрос не применяют изменения к движку. Заголовки пока не поддерживаются безопасным загрузчиком.</InfoNote>
         {settings.subscriptions.length ? settings.subscriptions.map((s) =>
           <SubscriptionCard key={s.name} subscription={s} editable={false} canFetch={!readonly} />) :
-          <EmptyState title="Нет подписок">Добавьте подписку в черновике.</EmptyState>}
+          <EmptyState title="Нет подписок">Добавьте подписку в настройки.</EmptyState>}
       </Card>}
       {tab === "outbounds" && <Card title="Группы выходов">
         <DataTable
@@ -412,7 +412,7 @@ function ProxiesView({ settings, readonly }: { settings: ProxySettings; readonly
           }
         />
         {settings.groups.some((g) => g.exits?.length) && <>
-          <InfoNote>Состояние ниже — от работающего sing-box, не от черновика. Проверка URL-test показывает доступность выхода до проверочного URL; handshake туннеля и выбранный канал сами по себе её не доказывают.</InfoNote>
+          <InfoNote>Состояние ниже — от работающего sing-box, не от сохранённых настроек. Проверка URL-test показывает доступность выхода до проверочного URL; handshake туннеля и выбранный канал сами по себе её не доказывают.</InfoNote>
           <ErrorNotice error={runtime.error} />
           {settings.groups.filter((g) => g.exits?.length).map((g) => {
             const active = runtime.isSuccess ? runtime.data?.proxies?.[g.tag] : undefined;
@@ -597,8 +597,8 @@ export function ProxiesEditor() {
   return (
     <>
       <ErrorNotice error={editor.error} />
-      <InfoNote>Прокси-выходы — конфигурация черновика, не проверка доступности. Секция выходов {current.enabled ? "задана включённой" : "выключена"}; TProxy настраивается отдельно и меняет трафик только после общего применения.</InfoNote>
-      <ConfirmDialog open={!!pendingDelete} title="Удалить выходы из черновика?"
+      <InfoNote>Прокси-выходы — сохранённые настройки, не проверка доступности. Секция выходов {current.enabled ? "задана включённой" : "выключена"}; TProxy настраивается отдельно и меняет трафик только после применения.</InfoNote>
+      <ConfirmDialog open={!!pendingDelete} title="Удалить выходы из настроек?"
         body={`Ссылки на ${pendingDelete?.tags.join(", ")}: ${pendingDelete?.refs.join(", ") || "нет"}. Зависимые правила после удаления потребуют исправления.`}
         confirmLabel="Удалить" cancelLabel="Отмена" danger
         onCancel={() => setPendingDelete(null)} onConfirm={() => {
@@ -1350,7 +1350,7 @@ export function RuleSets() {
         <ErrorNotice error={refreshError ?? sources.error ?? editor.error} />
         <InfoNote>
           Статус и время обновления сообщает агент; «—» означает, что сведений нет.
-          Обновление доступно только для сетевых источников и не сохраняет черновик.
+          Обновление доступно только для сетевых источников и не меняет настройки.
           Локальные списки хранятся в конфигурации и собираются агентом без сети.
         </InfoNote>
         <div className="table-wide">
@@ -1507,7 +1507,7 @@ export function RuleSets() {
                   )}
                   {entries.length > 0 && !entriesValid(entries) && (
                     <InfoNote severity="warning">
-                      Исправьте некорректные записи: черновик не будет сохранён.
+                      Исправьте некорректные записи: изменения не будут сохранены.
                     </InfoNote>
                   )}
                   <FormActions>
@@ -1541,7 +1541,7 @@ export function RuleSets() {
 
               {!formValid && (
                 <InfoNote severity="warning">
-                  Пока источник не заполнен корректно, черновик не сохранится.
+                  Пока источник не заполнен корректно, изменения не сохранятся.
                 </InfoNote>
               )}
               <DialogActions>
@@ -1661,7 +1661,7 @@ export function RuleGroups() {
             <InfoNote>Выбрано: {current.sources.length}.</InfoNote>
           </PageSection>
           {!rowValid(current, selected) && <InfoNote severity="warning">
-            Пока группа не заполнена корректно, черновик не сохранится.
+            Пока группа не заполнена корректно, изменения не сохранятся.
           </InfoNote>}
           <EditorFooter saving={editor.saving} valid={groups.every((row, index) => rowValid(row, index))}
             cancel={() => { editor.cancel(); setSelected(null); }}
