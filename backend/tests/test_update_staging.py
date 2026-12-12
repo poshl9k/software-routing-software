@@ -471,3 +471,76 @@ def test_rollback_without_a_recorded_revision_says_so_instead_of_pretending(tmp_
     # Nothing was reverted, and nothing pretended to be: the stub was not asked
     # for a downgrade at all.
     assert not calls.exists() or 'downgrade' not in calls.read_text()
+
+
+# --- the common fetcher is the only download path ---------------------------
+def _fake_python3(tmp_path, body='#!/bin/sh\n'):
+    """A PATH with a recording python3 stub; no real fetcher is executed."""
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir(exist_ok=True)
+    path = bin_dir / 'python3'
+    path.write_text(body)
+    path.chmod(0o755)
+    return bin_dir, path
+
+
+def test_update_routes_every_download_through_the_common_fetcher(tmp_path):
+    """All three purposes reach release-fetch.py as separate argv elements.
+
+    The URL may contain shell metacharacters/signatures: they must arrive as
+    one untouched argv element, never be interpreted by a shell or logged by
+    the wrapper.
+    """
+    bin_dir, _ = _fake_python3(tmp_path,
+        '#!/bin/sh\n'
+        f'printf "argc=%s\\n" "$#" >> "{tmp_path / "argv.txt"}"\n'
+        'i=0; for a in "$@"; do i=$((i+1)); printf "arg%s=[%s]\\n" "$i" "$a" '
+        f'>> "{tmp_path / "argv.txt"}"; done\n')
+    url = 'https://example.invalid/r/release.json?sig=a;b c'
+    code = f'''set -euo pipefail
+source "{PACKAGING}/update.sh"
+export PATH="{bin_dir}:$PATH"
+fetch "{url}" "{tmp_path / "manifest.json"}" manifest
+fetch "https://example.invalid/a.tar.gz" "{tmp_path / "a.tar.gz"}" artifact
+fetch "https://example.invalid/t.tar.gz" "{tmp_path / "t.tar.gz"}" toolchain
+'''
+    result = bash(code)
+    assert result.returncode == 0, result.stdout + result.stderr
+    argv = (tmp_path / 'argv.txt').read_text().splitlines()
+    assert argv[0] == 'argc=7'
+    assert argv[1].endswith('release-fetch.py]')
+    assert argv[2] == 'arg2=[--url]'
+    assert argv[3] == f'arg3=[{url}]'
+    assert argv[4] == 'arg4=[--output]'
+    assert argv[6] == 'arg6=[--purpose]'
+    assert argv[7] == 'arg7=[manifest]'
+    assert argv.count('arg7=[artifact]') == 1
+    assert argv.count('arg7=[toolchain]') == 1
+    assert url not in result.stdout + result.stderr  # wrapper never logs the URL
+
+
+def test_update_fetch_fails_closed_when_the_fetcher_fails(tmp_path):
+    bin_dir, _ = _fake_python3(tmp_path, '#!/bin/sh\nexit 19\n')
+    code = f'''set -euo pipefail
+source "{PACKAGING}/update.sh"
+export PATH="{bin_dir}:$PATH"
+fetch "https://example.invalid/release.json" "{tmp_path / "out"}" manifest
+echo UNREACHABLE
+'''
+    result = bash(code)
+    assert result.returncode != 0
+    assert 'download failed (manifest)' in result.stdout + result.stderr
+    assert 'UNREACHABLE' not in result.stdout
+    assert not (tmp_path / 'out').exists()
+
+
+def test_update_fetch_requires_the_fetcher_to_be_present(tmp_path):
+    # The wrapper must fail before calling python3 when the helper is missing.
+    code = f'''set -euo pipefail
+source "{PACKAGING}/update.sh"
+SCRIPT_DIR="{tmp_path}"
+fetch "https://example.invalid/release.json" "{tmp_path / "out"}" manifest
+'''
+    result = bash(code)
+    assert result.returncode != 0
+    assert 'release fetcher is missing' in result.stdout + result.stderr

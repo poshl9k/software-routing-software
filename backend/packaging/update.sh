@@ -182,10 +182,19 @@ Without --release/--manifest, rebuild and redeploy the current tree.
 EOF
 }
 
-fetch() {  # url dest — https only, failure is fatal
-    command -v curl >/dev/null 2>&1 || fail 'curl is required to download a release'
-    curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
-        -o "$2" "$1" || fail "download failed: $1"
+# Every release download goes through the common fetcher. It is https-only
+# (including redirects), verifies certificates, retries only transport errors
+# against the host's opt-in literal IPv4 source IPs, never changes system
+# routes, never logs a signed URL, and publishes the file only after a complete
+# download by atomic replace. The purpose selects the manifest time/size budget
+# versus the (larger) artifact budget; "toolchain" is an artifact.
+fetch() {  # url dest purpose — failure is fatal
+    local url=$1 dest=$2 purpose=${3:-artifact}
+    [[ -f $SCRIPT_DIR/release-fetch.py ]] \
+        || fail "release fetcher is missing: ${SCRIPT_DIR}/release-fetch.py"
+    python3 "$SCRIPT_DIR/release-fetch.py" \
+        --url "$url" --output "$dest" --purpose "$purpose" \
+        || fail "download failed (${purpose})"
 }
 
 manifest_field() {  # file key -> value on stdout
@@ -257,7 +266,7 @@ stage_release() {
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
     log "Fetching release manifest ${MANIFEST}"
-    fetch "$MANIFEST" "$tmp/release.json"
+    fetch "$MANIFEST" "$tmp/release.json" manifest
 
     commit=$(manifest_field "$tmp/release.json" commit) || fail "manifest is not valid JSON: ${MANIFEST}"
     source_url=$(manifest_field "$tmp/release.json" source_url) || fail "manifest is not valid JSON: ${MANIFEST}"
@@ -279,7 +288,7 @@ stage_release() {
         persist_update_channel "$MANIFEST"
     fi
 
-    fetch "$source_url" "$tmp/source.tar.gz"
+    fetch "$source_url" "$tmp/source.tar.gz" artifact
     printf '%s  %s\n' "$sha" "$tmp/source.tar.gz" | sha256sum -c - >/dev/null \
         || fail 'release artifact SHA-256 does not match the manifest'
     # Refuse archives with absolute or parent-escaping paths before unpacking.
@@ -309,7 +318,7 @@ PY
         tc_url=$(head -n1 <<<"$tc_json")
         tc_sha=$(sed -n '2p' <<<"$tc_json")
         tc_pairs=$(tail -n +3 <<<"$tc_json")
-        fetch "$tc_url" "$tmp/toolchain.tar.gz" \
+        fetch "$tc_url" "$tmp/toolchain.tar.gz" toolchain \
             || fail 'toolchain bundle download failed'
         printf '%s  %s\n' "$tc_sha" "$tmp/toolchain.tar.gz" | sha256sum -c - >/dev/null \
             || fail 'toolchain bundle SHA-256 does not match the manifest'

@@ -1,5 +1,6 @@
 """Online release update: manifest validation, status comparison, guarded apply."""
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -172,7 +173,8 @@ def test_apply_update_starts_a_verified_update(tmp_path, monkeypatch):
     result = update_module.apply_update(COMMIT, opener=opener_for(manifest()),
                                         unit_active=False, spawn=lambda *a: spawns.append(a))
     assert result == {'started': True, 'release': COMMIT}
-    assert spawns == [(COMMIT, 'https://example.invalid/release.json')]
+    assert spawns == [(COMMIT, 'https://example.invalid/release.json',
+                       update_module.CONFIG_FILE)]
 
 
 def test_spawn_missing_entry_never_starts_subprocess(tmp_path, monkeypatch):
@@ -196,12 +198,15 @@ def test_spawn_existing_entry_uses_systemd_run(tmp_path, monkeypatch):
     monkeypatch.setattr(update_module.subprocess, 'Popen',
                         lambda *a, **kw: pytest.fail('unexpected fallback subprocess'))
     update_module._spawn(COMMIT, 'https://example.invalid/release.json')
-    assert calls == [((['systemd-run', '--unit=vs-router-update', '--collect', '--',
+    config_env = f'--setenv=VS_ROUTER_UPDATE_CONFIG={update_module.CONFIG_FILE}'
+    assert calls == [((['systemd-run', '--unit=vs-router-update', '--collect', config_env, '--',
                         '/bin/bash', str(entry), '--release', COMMIT,
                         '--manifest-url', 'https://example.invalid/release.json'],),
                       {'check': True, 'timeout': 30,
                        'stdout': update_module.subprocess.DEVNULL,
-                       'stderr': update_module.subprocess.DEVNULL})]
+                       'stderr': update_module.subprocess.DEVNULL,
+                       'env': {**os.environ, 'VS_ROUTER_UPDATE_CONFIG':
+                               str(update_module.CONFIG_FILE)}})]
 
 
 def test_rpc_rejects_a_malformed_release():
@@ -213,6 +218,179 @@ def test_rpc_rejects_a_malformed_release():
 def test_daemon_registers_the_update_handlers():
     handlers = daemon.make_handlers(engine=None, database=None)
     assert 'update_status' in handlers and 'apply_update' in handlers
+
+
+class _Proc:
+    """Minimal CompletedProcess stand-in for the shared downloader CLI."""
+
+    def __init__(self, returncode=0):
+        self.returncode = returncode
+        self.stdout = ''
+        self.stderr = ''
+
+
+def _install_scripts(tmp_path, monkeypatch, *, fetcher=True):
+    monkeypatch.setenv('VS_ROUTER_REPO_ROOT', str(tmp_path))
+    updater = tmp_path / 'backend/packaging/update-run.sh'
+    updater.parent.mkdir(parents=True, exist_ok=True)
+    updater.touch()
+    if fetcher:
+        (tmp_path / 'backend/packaging/release-fetch.py').touch()
+    return tmp_path / 'backend/packaging/release-fetch.py'
+
+
+def _fetch_runner(payload, calls, *, returncode=0):
+    """Fake `python3 release-fetch.py --output FILE`: materialize the payload."""
+
+    def run(args, **kwargs):
+        calls.append((list(args), kwargs))
+        if '--purpose' in args and args[args.index('--purpose') + 1] == 'manifest':
+            output = Path(args[args.index('--output') + 1])
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(payload)
+        return _Proc(returncode)
+
+    return run
+
+
+def _configured(tmp_path):
+    config = tmp_path / 'update.json'
+    config.write_text(json.dumps({'manifest_url': 'https://example.invalid/release.json'}))
+    return config
+
+
+def test_status_rechecks_release_through_shared_downloader(tmp_path, monkeypatch):
+    fetcher = _install_scripts(tmp_path, monkeypatch)
+    config = _configured(tmp_path)
+    calls = []
+    monkeypatch.setattr(update_module.subprocess, 'run',
+                        _fetch_runner(manifest(commit=OTHER, semver='0.2.0'), calls))
+    monkeypatch.setattr(update_module, 'read_release',
+                        lambda: {'commit': COMMIT, 'semver': '0.1.0'})
+    state = tmp_path / 'state.json'
+
+    status = update_module.release_status(config, state, unit_active=False)
+
+    assert status['error'] is None
+    assert status['available'] == {'commit': OTHER, 'semver': '0.2.0'}
+    assert status['update_available'] is True
+    assert not state.exists(), 'status must stay read-only'
+    assert len(calls) == 1
+    args, kwargs = calls[0]
+    assert args[:2] == ['python3', str(fetcher)]
+    assert args[args.index('--url') + 1] == 'https://example.invalid/release.json'
+    assert args[args.index('--purpose') + 1] == 'manifest'
+    assert kwargs['env']['VS_ROUTER_UPDATE_CONFIG'] == str(config)
+    assert kwargs['timeout'] <= 10
+
+
+def test_apply_rechecks_through_shared_downloader_with_identical_config(tmp_path, monkeypatch):
+    fetcher = _install_scripts(tmp_path, monkeypatch)
+    config = _configured(tmp_path)
+    monkeypatch.setattr(update_module, 'CONFIG_FILE', config)
+    calls = []
+    monkeypatch.setattr(update_module.subprocess, 'run', _fetch_runner(manifest(), calls))
+    spawns = []
+
+    result = update_module.apply_update(COMMIT, unit_active=False,
+                                        spawn=lambda *a: spawns.append(a))
+
+    assert result == {'started': True, 'release': COMMIT}
+    assert len(calls) == 1
+    args, kwargs = calls[0]
+    assert args[:2] == ['python3', str(fetcher)]
+    assert args[args.index('--purpose') + 1] == 'manifest'
+    assert kwargs['env']['VS_ROUTER_UPDATE_CONFIG'] == str(config)
+    assert spawns == [(COMMIT, 'https://example.invalid/release.json', config)]
+
+
+def test_status_and_apply_share_one_manifest_recheck(tmp_path, monkeypatch):
+    _install_scripts(tmp_path, monkeypatch)
+    config = _configured(tmp_path)
+    monkeypatch.setattr(update_module, 'CONFIG_FILE', config)
+    monkeypatch.setattr(update_module, 'read_release',
+                        lambda: {'commit': COMMIT, 'semver': '0.1.0'})
+    calls = []
+    monkeypatch.setattr(update_module.subprocess, 'run', _fetch_runner(manifest(), calls))
+
+    status = update_module.release_status(config, tmp_path / 'state.json', unit_active=False)
+    update_module.apply_update(COMMIT, unit_active=False, spawn=lambda *a: None)
+
+    assert status['error'] is None
+    assert len(calls) == 2
+    for args, kwargs in calls:
+        assert args[args.index('--purpose') + 1] == 'manifest'
+        assert kwargs['env']['VS_ROUTER_UPDATE_CONFIG'] == str(config)
+
+
+def test_spawn_passes_config_to_systemd_run(tmp_path, monkeypatch):
+    _install_scripts(tmp_path, monkeypatch)
+    config = tmp_path / 'custom config.json'
+    calls = []
+    monkeypatch.setattr(update_module.subprocess, 'run',
+                        lambda *a, **kw: calls.append((a[0], kw)))
+    monkeypatch.setattr(update_module.subprocess, 'Popen',
+                        lambda *a, **kw: pytest.fail('unexpected fallback'))
+
+    update_module._spawn(COMMIT, 'https://example.invalid/release.json', config)
+
+    assert len(calls) == 1
+    args, kwargs = calls[0]
+    assert f'--setenv=VS_ROUTER_UPDATE_CONFIG={config}' in args
+    assert kwargs['env']['VS_ROUTER_UPDATE_CONFIG'] == str(config)
+
+
+def test_spawn_fallback_carries_the_same_config(tmp_path, monkeypatch):
+    _install_scripts(tmp_path, monkeypatch)
+    config = tmp_path / 'update.json'
+    popens = []
+
+    def boom(*a, **kw):
+        raise OSError('no systemd-run')
+
+    monkeypatch.setattr(update_module.subprocess, 'run', boom)
+    monkeypatch.setattr(update_module.subprocess, 'Popen',
+                        lambda *a, **kw: popens.append((a, kw)))
+
+    update_module._spawn(COMMIT, 'https://example.invalid/release.json', config)
+
+    assert len(popens) == 1
+    assert popens[0][1]['env']['VS_ROUTER_UPDATE_CONFIG'] == str(config)
+
+
+def test_shared_downloader_failure_is_fail_closed(tmp_path, monkeypatch):
+    _install_scripts(tmp_path, monkeypatch)
+    config = _configured(tmp_path)
+    monkeypatch.setattr(update_module, 'CONFIG_FILE', config)
+    monkeypatch.setattr(update_module, 'read_release',
+                        lambda: {'commit': COMMIT, 'semver': '0.1.0'})
+    monkeypatch.setattr(update_module.subprocess, 'run',
+                        _fetch_runner(manifest(), [], returncode=4))
+
+    status = update_module.release_status(config, tmp_path / 'state.json', unit_active=False)
+    assert status['error'] == 'update.manifest_unavailable'
+    assert status['available'] is None
+
+    spawns = []
+    with pytest.raises(update_module.ApplyError) as error:
+        update_module.apply_update(COMMIT, unit_active=False,
+                                   spawn=lambda *a: spawns.append(a))
+    assert error.value.code == 'update.manifest_unavailable'
+    assert spawns == []
+
+
+def test_missing_shared_downloader_is_fail_closed(tmp_path, monkeypatch):
+    _install_scripts(tmp_path, monkeypatch, fetcher=False)
+    config = _configured(tmp_path)
+    monkeypatch.setattr(update_module, 'CONFIG_FILE', config)
+    monkeypatch.setattr(update_module, 'read_release',
+                        lambda: {'commit': COMMIT, 'semver': '0.1.0'})
+
+    status = update_module.release_status(config, tmp_path / 'state.json', unit_active=False)
+    assert status['error'] == 'update.fetcher_missing'
+    with pytest.raises(update_module.ApplyError) as error:
+        update_module.apply_update(COMMIT, unit_active=False, spawn=lambda *a: None)
+    assert error.value.code == 'update.fetcher_missing'
 
 
 pytestmark = pytest.mark.anyio

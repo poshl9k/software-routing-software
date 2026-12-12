@@ -1156,8 +1156,18 @@ def test_updater_downloads_a_verified_pinned_release():
     # A malformed release id or manifest digest must be rejected.
     assert '^[0-9a-f]{40}$' in updater
     assert '^[0-9a-f]{64}$' in updater
-    # Downloads are https-only; integrity verification is mandatory.
-    assert "--proto '=https'" in updater
+    # Downloads are https-only (also after redirects), integrity verification
+    # is mandatory, and every download goes through the shared fetcher.
+    fetcher = (PACKAGING / 'release-fetch.py').read_text()
+    assert "'--proto', '=https'" in fetcher
+    assert "'--proto-redir', '=https'" in fetcher
+    assert "'--tlsv1.2'" in fetcher
+    assert "'-k'" not in fetcher and "'--insecure'" not in fetcher
+    assert 'python3 "$SCRIPT_DIR/release-fetch.py"' in updater
+    assert '--purpose "$purpose"' in updater
+    assert 'fetch "$MANIFEST" "$tmp/release.json" manifest' in updater
+    assert 'fetch "$source_url" "$tmp/source.tar.gz" artifact' in updater
+    assert 'fetch "$tc_url" "$tmp/toolchain.tar.gz" toolchain' in updater
     # A failed install step must be fatal, never a warning that still reports
     # success (a broken migration or restart silently leaves stale code).
     assert "|| fail 'alembic upgrade failed" in updater
