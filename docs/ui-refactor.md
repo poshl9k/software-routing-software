@@ -18,6 +18,7 @@ except where a change was explicitly agreed (TODO-API copy, `demo` rename).
 - [x] `PageHeader.tsx` — the `h1.page-title` contract
 - [x] `Card.tsx`, `DataTable.tsx` (empty-state aware), `Tabs.tsx` (`PageTabs`)
 - [x] `DataTable` row dialect: `null` = a quiet group gap, `{cells, className}` = one styled row (used to group VLANs under their parent)
+- [x] `DataTable`: `{key, span: true, cells: [content]}` spans a group heading or footer across all columns. `onActivate` is a row-click shortcut; keep a keyboard button in the row. Interactive descendants and `[data-no-activate]` do not activate the row. `Toggle.context` adds a screen-reader-only qualifier for repeated labels.
 - [x] `Field.tsx`, `Select.tsx` (`Select`/`SelectField`/`InterfaceSelect`), `Toggle.tsx`
 - [x] `ErrorNotice.tsx`, `EditorShell.tsx` (+ `EditorFooter`, `EditorFieldset`)
 - [x] `hooks/useDraftEditor.ts` — one draft lifecycle for all 7 editors

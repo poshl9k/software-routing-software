@@ -15,7 +15,8 @@ import { useQuery } from "@tanstack/react-query";
 import { queryKeys } from "../query";
 import { displayTitle } from "../labels";
 import { interfaceCaption, tunnelCaption } from "../routingLabels";
-import { insertRoutingRule, canMoveRoutingRule, isCatchAll } from "../routingOrder";
+import { insertRoutingRule } from "../routingOrder";
+import { RoutingRuleTable } from "./RoutingRuleTable";
 import { ChoiceCards } from "../components/ChoiceCards";
 import { FlowChain } from "../components/FlowChain";
 import { LoadingSkeleton } from "../components/LoadingSkeleton";
@@ -27,7 +28,6 @@ import { PageSection } from "../components/PageSection";
 import { FormGrid, FormWide, FormActions } from "../components/Form";
 import { Field, LinesField } from "../components/Field";
 import { Select } from "../components/Select";
-import { DeleteButton } from "../components/DeleteButton";
 import { EditorFooter, EditorFieldset } from "../components/EditorShell";
 import { RoutingSurface, SummaryPanel } from "../components/RoutingSurface";
 import { ConfirmDialog } from "../components/ConfirmDialog";
@@ -36,9 +36,7 @@ import { ErrorNotice } from "../components/ErrorNotice";
 import { DataTable } from "../components/DataTable";
 import type { DataTableRow } from "../components/DataTable";
 import { EmptyState } from "../components/EmptyState";
-import { Toggle } from "../components/Toggle";
 import { Card } from "../components/Card";
-import { ExpertDisclosure } from "../components/ExpertDisclosure";
 import { useConfiguration } from "../state";
 import { SegmentEditor } from "./SegmentEditor";
 import { DnsPolicyDialog } from "./TProxyDnsPolicy";
@@ -360,7 +358,7 @@ function SubjectFields({ rule, change, peers, interfaces }: {
     peer.subscriber === subject.subscriber && peer.peer === subject.peer);
   const summary = subject.kind === "device"
     ? `Трафик устройства «${subject.peer}» абонента «${subject.subscriber}»`
-    : subject.kind === "interface" ? `Трафик интерфейса ${subjectLabel(subject)}` : "Трафик всего сервера";
+    : subject.kind === "interface" ? `Трафик интерфейса ${interfaces.find((item) => item.name === subject.interface)?.label ?? subject.interface}` : "Трафик всего сервера";
   const zones: Record<string, string> = { lan: "локальная сеть", wan: "интернет", dmz: "демилитаризованная зона" };
   return <FormGrid>
     <FormWide>
@@ -756,11 +754,7 @@ export function segmentGroups(configuration: Configuration, rules: RoutingRule[]
   const peers = devicePeers(configuration);
   const groups = new Map<string, SegmentGroup>();
   rules.forEach((rule, index) => {
-    const key = rule.subject.kind === "interface"
-      ? `interface:${rule.subject.interface}`
-      : rule.subject.kind === "device"
-        ? `device:${rule.subject.subscriber}/${rule.subject.peer}`
-        : "server";
+    const key = subjectKey(rule.subject);
     let group = groups.get(key);
     if (!group) {
       group = segmentGroup(key, rule.subject, configuration, interfaces, peers);
@@ -906,7 +900,7 @@ export default function RoutingMasterPage() {
   const choices = exitChoices(configuration);
   const rules = editor.value ?? configuration.routing_rules ?? [];
   const readOnly = user?.role === "operator";
-  const disabled = readOnly || editor.saving || busy || saveIntent !== null;
+  const disabled = readOnly || editor.saving || busy || captureBusy || saveIntent !== null;
   const change = (update: Partial<RoutingRule>) => setRule((current) => {
     const next = { ...current, ...update };
     const destinationChanged = update.domain_suffix !== undefined ||
@@ -986,7 +980,7 @@ export default function RoutingMasterPage() {
   // the draft. While a working copy exists the toggle is guarded (see below),
   // so this path always persists the confirmed rule list, not `editor.value`.
   const setCapture = async (name: string, on: boolean) => {
-    if (readOnly || captureBusy || editor.isEdit) return;
+    if (disabled || editor.isEdit) return;
     const ingress = on
       ? [...new Set([...configuration.tproxy.ingress_interfaces, name])]
       : configuration.tproxy.ingress_interfaces.filter((item) => item !== name);
@@ -1008,17 +1002,7 @@ export default function RoutingMasterPage() {
       setCaptureBusy(false);
     }
   };
-  const move = (index: number, direction: -1 | 1) => {
-    if (readOnly || editor.saving) return;
-    // The sibling guard stops a rule crossing the catch-all; the extra key
-    // check keeps a rule inside its own input group.
-    if (!canMoveRoutingRule(rules, index, direction)) return;
-    const target = index + direction;
-    if (subjectKey(rules[target].subject) !== subjectKey(rules[index].subject)) return;
-    const reordered = [...rules];
-    [reordered[index], reordered[target]] = [reordered[target], reordered[index]];
-    editor.setValue(reordered);
-  };
+
   const save = () => {
     if (readOnly || !pageValid) return;
     const catalogServices = catalog.data?.services ?? [];
@@ -1045,51 +1029,25 @@ export default function RoutingMasterPage() {
     <ErrorNotice error={routingErrorText(apiError)} />
     <ErrorNotice error={routingErrorText(editor.error)} />
     <ErrorNotice error={routingErrorText(captureError)} />
-    <Card title="Правила"
-      action={!readOnly && <Button variant="contained" onClick={() => openWizard()}>Добавить правило</Button>}>
+    <div className="rule-intro">
       <Typography variant="body2" color="text.secondary" className="routing-subtitle">
-        Срабатывает первое совпавшее правило. Номера — позиции в общем списке; каждая группа — один вход.
+        Правила проверяются сверху вниз до первого совпадения.
       </Typography>
-    </Card>
-    {groups.length ? groups.map((group) => {
-      const groupKey = subjectKey(group.subject);
+      {!readOnly && <Button disabled={disabled} variant="contained" onClick={() => openWizard()}>Добавить правило</Button>}
+    </div>
+    {editor.isEdit && !wizardOpen && <InfoNote severity="warning">
+      Пока есть несохранённые изменения, переключение перехвата заблокировано.
+    </InfoNote>}
+    {groups.length ? <RoutingRuleTable groups={groups} rules={rules} editing={editor.isEdit} disabled={disabled}
+      exitText={(item) => exitLabelFor(item.exit, configuration)} destinationText={destinationLabel}
+      onChange={(next) => next === null ? editor.cancel() : editor.setValue(next)} onCapture={setCapture}
+      onEdit={(index) => { setRule({ ...rules[index] }); setEditingIndex(index); }}
+      onDelete={(index) => setDeleting({ index, name: rules[index].name })}
+      details={(group) => {
       const captureName = group.subject.kind === "interface" ? group.subject.interface : undefined;
-      const first = Math.min(...group.rules.map((item) => item.index)) + 1;
-      const last = Math.max(...group.rules.map((item) => item.index)) + 1;
-      const range = first === last ? `№ ${first}` : `№ ${first}–${last}`;
-      const rest = group.rules.find(({ rule }) => isCatchAll(rule));
-      const defaultExit = rest ? `Остальное: ${exitLabelFor(rest.rule.exit, configuration)}` : "Нет общего правила";
       const nameSet = new Set(group.rules.map((item) => item.rule.name));
       const inline = warnings.filter((warning) => warning.ruleName && nameSet.has(warning.ruleName));
-      const rows: DataTableRow[] = group.rules.map(({ rule: item, index }) => [
-        <span className="routing-rule-num">{String(index + 1)}</span>,
-        <>{destinationLabel(item)}</>,
-        <>{exitLabelFor(item.exit, configuration)}</>,
-        <div className="row-actions" key={`${item.name}-${index}`}>
-          <Button aria-label={`Правило ${index + 1} выше`} disabled={disabled || index === 0 ||
-            !canMoveRoutingRule(rules, index, -1) || subjectKey(rules[index - 1].subject) !== groupKey}
-            onClick={() => move(index, -1)}>↑</Button>
-          <Button aria-label={`Правило ${index + 1} ниже`} disabled={disabled || index === rules.length - 1 ||
-            !canMoveRoutingRule(rules, index, 1) || subjectKey(rules[index + 1].subject) !== groupKey}
-            onClick={() => move(index, 1)}>↓</Button>
-          <Button disabled={disabled} onClick={() => { setRule({ ...item }); setEditingIndex(index); }}>Изменить</Button>
-          <DeleteButton label={`Удалить правило ${item.name}`} disabled={disabled}
-            onClick={() => setDeleting({ index, name: item.name })} />
-        </div>]);
-      return <ExpertDisclosure key={group.key} ariaLabel={`Группа правил: ${group.title}`}
-        title={<>
-          <strong>{group.title}</strong> <span className="routing-group-range">{range}</span>{" · "}
-          <span className="routing-group-exit">{group.unbounded ? "Общее правило" : defaultExit}</span>
-          {captureName && " · "}
-          {captureName && <span className="routing-group-capture">
-            {group.captured ? "Перехват включён" : "Перехват выключен"}</span>}
-        </>}>
-        <Typography variant="body2" color="text.secondary" className="routing-subtitle">{group.meta}</Typography>
-        <div className="routing-group-body">
-        <div className="routing-table-wide">
-          <DataTable heads={["№", "Условие", "Выход", "Действия"]} rows={rows}
-            empty={<InfoNote>Правил у этого входа нет.</InfoNote>} />
-        </div>
+      return <>
         {inline.map((warning) => <InfoNote key={warning.text} severity={warning.tone === "red" ? "warning" : "info"}>
           {warning.text}
         </InfoNote>)}
@@ -1108,26 +1066,18 @@ export default function RoutingMasterPage() {
           У правила нет привязки к источнику: оно может совпасть и с трафиком сегментов.
           Порядок в общем списке решает, что сработает раньше.
         </InfoNote>}
-        {editor.isEdit && <InfoNote severity="warning">
-          Есть несохранённые изменения порядка или правил — переключение перехвата заблокировано,
-          пока они не сохранены или отменены.
-        </InfoNote>}
         <FormActions>
-          {!readOnly && <Button onClick={() => openWizard(group.subject)}>
+          {!readOnly && <Button disabled={disabled} onClick={() => openWizard(group.subject)}>
             Добавить в {group.unbounded ? "общие правила" : group.title}</Button>}
-          {captureName && <Toggle label="Перехватывать трафик сегмента" value={!!group.captured}
-            disabled={disabled || captureBusy || editor.isEdit}
-            onChange={(on: boolean) => void setCapture(captureName, on)} />}
-          {!readOnly && <Button onClick={() => setEditingSegment(group)}>Изменить политику</Button>}
+          {!readOnly && <Button disabled={disabled || editor.isEdit} onClick={() => setEditingSegment(group)}>Изменить политику</Button>}
         </FormActions>
-        </div>
-      </ExpertDisclosure>;
-    }) : <Card title="Правила">
+      </>;
+    }} /> : <Card title="Правила">
       <EmptyState>Правил маршрутизации пока нет. Добавьте первое правило — оно появится в группе своего входа.</EmptyState>
     </Card>}
     <Card title="Если ничего не совпало"
       action={<Button onClick={() => setSystemInfoOpen(true)}>Системные правила</Button>}>
-      <div className="routing-table-wide"><DataTable heads={["#", "Что", "Куда"]} rows={systemRows} /></div>
+      <div className="routing-system-table"><DataTable heads={["#", "Что", "Куда"]} rows={systemRows} /></div>
       <Typography variant="body2" color="text.secondary" className="routing-subtitle">
         Защита устройств абонентов без совпадения блокируется; остальной трафик идёт к конечному выходу.
         Системные строки выполняются после всех пользовательских правил и не редактируются.

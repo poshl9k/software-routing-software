@@ -289,7 +289,7 @@ it("criterion_R8_rules_are_numbered_rows_with_a_per_row_delete_label", async () 
   await openRulesExpanded(user);
   // The flat order is visible as the global number in the row.
   expect(screen.getByText("1")).toBeVisible();
-  expect(screen.getByText("домены example.org")).toBeVisible();
+  expect(screen.getByText("example.org").closest("tr")).toHaveTextContent("Домены");
   expect(screen.getByText("напрямую")).toBeVisible();
   expect(screen.getByRole("button", { name: "Удалить правило existing" })).toBeVisible();
 });
@@ -430,7 +430,7 @@ it("criterion_S1_segments_is_the_default_view_and_groups_rules_by_source", async
   const lan = await screen.findByRole("button", { name: /Группа правил: lan0 \(домашняя сеть\)/ });
   expect(lan).toBeVisible();
   expect(screen.getByText(/192\.168\.10\.1\/24 · зона lan/)).toBeVisible();
-  expect(screen.getByText("домены example.org")).toBeVisible();
+  expect(screen.getByText("example.org").closest("tr")).toHaveTextContent("Домены");
   expect(screen.getByText("через интерфейс eth0")).toBeVisible();
   expect(screen.getByRole("button", { name: /Группа правил: Сам сервер/ })).toBeVisible();
   expect(screen.getByText(/нет привязки к источнику/)).toBeVisible();
@@ -476,7 +476,7 @@ it("criterion_S2_capture_toggle_persists_the_enabled_contour_and_ingress", async
   const fetch = setup(configuration);
   const user = userEvent.setup();
   await openRulesExpanded(user);
-  const toggle = await screen.findByLabelText("Перехватывать трафик сегмента");
+  const toggle = await screen.findByLabelText(/Перехват выключен.*lan0/);
   expect(toggle).not.toBeChecked();
   await user.click(toggle);
   await waitFor(() => expect(fetch.mock.calls.some(([path, init]) =>
@@ -497,7 +497,7 @@ it("criterion_S2_capture_on_is_shown_as_on_and_drops_the_warning", async () => {
   setup(configuration);
   const user = userEvent.setup();
   await openRulesExpanded(user);
-  const toggle = await screen.findByLabelText("Перехватывать трафик сегмента");
+  const toggle = await screen.findByLabelText(/Перехват включён.*lan0/);
   expect(toggle).toBeChecked();
   expect(screen.queryByText(/Перехват этого сегмента выключен/)).not.toBeInTheDocument();
   // Capture without a DNS policy cannot be generated: the card says so instead
@@ -979,7 +979,7 @@ it("keeps global numbers and the default exit on the summary, with system rows l
   const summary = screen.getByRole("button", { name: /Группа правил: vlan3 \(Гостевая сеть\)/ });
   expect(summary).toHaveTextContent("№ 1–2");
   expect(summary).toHaveTextContent("Остальное: через интерфейс vlan3 (Гостевая сеть)");
-  expect(summary).toHaveTextContent("Перехват включён");
+  expect(summary.closest("tr")).toHaveTextContent("Перехват включён");
   const html = document.body.innerHTML;
   expect(html.indexOf("Если ничего не совпало")).toBeGreaterThan(html.lastIndexOf("Группа правил:"));
   await user.click(screen.getAllByRole("button", { name: "Добавить правило" })[0]);
@@ -1020,6 +1020,63 @@ it("wizard cancel returns to the expanded group and keeps earlier edits", async 
     .toEqual(["lan_b", "lan_a"]);
 });
 
+it("keeps capture in a collapsed header without opening the rules or applying", async () => {
+  const fetch = setup(guestConfiguration());
+  const user = userEvent.setup();
+  await openRules(user);
+  const group = screen.getByRole("button", { name: /Группа правил: vlan3/ });
+  const toggle = screen.getByLabelText(/Перехват выключен.*vlan3/);
+  expect(group.closest("tr")).toContainElement(toggle);
+  await user.click(toggle);
+  await waitFor(() => expect(savedDraft(fetch).tproxy.ingress_interfaces).toContain("vlan3"));
+  expect(group).toHaveAttribute("aria-expanded", "false");
+  expect(fetch.mock.calls.some(([path]) => path === "/api/apply")).toBe(false);
+});
+
+it("disables only the selected ingress, preserving rules and all other networks", async () => {
+  const cfg = guestConfiguration();
+  cfg.tproxy = { ...cfg.tproxy, enabled: true, ingress_interfaces: ["vlan3", "eth0"] };
+  const fetch = setup(cfg);
+  const user = userEvent.setup();
+  await openRules(user);
+  await user.click(screen.getByLabelText(/Перехват включён.*vlan3/));
+  await waitFor(() => expect(fetch.mock.calls.some(([path, init]) =>
+    path === "/api/draft" && init?.method === "PUT")).toBe(true));
+  const saved = savedDraft(fetch);
+  expect(saved.tproxy.ingress_interfaces).toEqual(["eth0"]);
+  expect(saved.tproxy.enabled).toBe(true);
+  expect(saved.routing_rules).toEqual(cfg.routing_rules);
+  expect(screen.getByRole("button", { name: /Группа правил: vlan3/ })).toHaveAttribute("aria-expanded", "false");
+});
+
+it("filters the full list without renumbering, then restores folds and undoes one move", async () => {
+  const cfg = guestConfiguration();
+  const [first, last] = cfg.routing_rules;
+  cfg.routing_rules = [first, { ...first, name: "other", domain_suffix: ["other.test"] }, last,
+    { ...first, name: "server", subject: { kind: "server" } }];
+  setup(cfg);
+  const user = userEvent.setup();
+  await openRules(user);
+  const query = screen.getByRole("searchbox", { name: "Поиск правил" });
+  await user.type(query, "OTHER.test");
+  expect(screen.getByText("Найдено: 1 из 4")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Правило 2 выше" })).toBeDisabled();
+  expect(document.querySelector("[data-rule-index='1']")).toHaveTextContent("2");
+  await user.clear(query);
+  expect(screen.getByRole("button", { name: /Группа правил: vlan3/ })).toHaveAttribute("aria-expanded", "false");
+  await user.click(screen.getByRole("button", { name: "Раскрыть все" }));
+  expect(document.querySelectorAll(".routing-group-body table")).toHaveLength(1);
+  const firstRow = () => document.querySelector("[data-rule-index='0']")!.closest("tr")!;
+  expect(firstRow()).toHaveClass("rule-muted");
+  await user.click(screen.getByRole("button", { name: "Правило 1 ниже" }));
+  expect(firstRow()).toHaveTextContent("other.test");
+  await user.click(screen.getByRole("button", { name: "Отменить перемещение" }));
+  expect(firstRow()).toHaveTextContent("example.org");
+  expect(screen.getByLabelText(/Перехват выключен.*vlan3/)).toBeEnabled();
+  await user.click(within(firstRow()).getByText("example.org"));
+  expect(await screen.findByRole("dialog")).toBeVisible();
+});
+
 it("guards the capture toggle during dirty edits and never saves an unrelated reorder", async () => {
   const configuration = baseConfiguration();
   configuration.routing_rules = [
@@ -1031,7 +1088,7 @@ it("guards the capture toggle during dirty edits and never saves an unrelated re
   const fetch = setup(configuration);
   const user = userEvent.setup();
   await openRulesExpanded(user);
-  const toggle = screen.getByLabelText("Перехватывать трафик сегмента");
+  const toggle = screen.getByLabelText(/Перехват выключен.*lan0/);
   await user.click(screen.getByRole("button", { name: "Правило 1 ниже" }));
   expect(toggle).toBeDisabled();
   expect(screen.getByText(/переключение перехвата заблокировано/)).toBeVisible();
