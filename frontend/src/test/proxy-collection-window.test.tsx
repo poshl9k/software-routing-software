@@ -83,65 +83,51 @@ function withProxies(proxies: Partial<Configuration["proxies"]>): Configuration 
   return { ...emptyConfiguration, proxies: { ...emptyConfiguration.proxies, ...proxies } };
 }
 
-async function enterProxyEdit(configuration: Configuration) {
-  mount(<ProxiesEditor />, configuration);
-  await userEvent.click(await screen.findByRole("button", { name: "Редактировать" }));
-}
-
-it("opens a proxy-outbound editor in a window and clears it from the page on close", async () => {
-  await enterProxyEdit(withProxies({ outbounds: [OUTBOUND] }));
+it("opens a proxy-outbound dialog from its row and discards the edits on cancel", async () => {
+  mount(<ProxiesEditor />, withProxies({ outbounds: [OUTBOUND] }));
+  const edit = await screen.findByRole("button", { name: "Изменить выход alpha" });
   // The page keeps only the list while no window is open: no dialog, no form.
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(screen.queryByLabelText("Тег выхода")).not.toBeInTheDocument();
 
-  await userEvent.click(screen.getByRole("button", { name: "Изменить выход alpha" }));
+  await userEvent.click(edit);
   const dialog = screen.getByRole("dialog", { name: /Прокси-выход: alpha/ });
-  for (const section of ["Идентификация", "Подключение", "Правила"]) {
-    expect(within(dialog).getByRole("heading", { name: section })).toBeVisible();
-  }
   expect(within(dialog).getByLabelText("Тег выхода")).toHaveValue("alpha");
-  expect(within(dialog).getByRole("button", { name: "Отмена" })).toBeVisible();
-  expect(within(dialog).getByRole("button", { name: "Сохранить" })).toBeVisible();
+  expect(within(dialog).getByRole("button", { name: "Дополнительно" })).toBeVisible();
+  expect(within(dialog).getByRole("button", { name: "Готово" })).toBeEnabled();
 
+  await userEvent.type(within(dialog).getByLabelText("Тег выхода"), "-renamed");
   await userEvent.click(within(dialog).getByRole("button", { name: "Отмена" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  expect(screen.queryByLabelText("Тег выхода")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Изменить выход alpha" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
 });
 
-it("opens a subscription editor in a window with its own sections and footer", async () => {
-  await enterProxyEdit(withProxies({ subscriptions: [SUBSCRIPTION] }));
+it("opens a subscription dialog with base fields and expert sections", async () => {
+  mount(<ProxiesEditor />, withProxies({ subscriptions: [SUBSCRIPTION] }));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  expect(screen.queryByLabelText("Имя подписки")).not.toBeInTheDocument();
-
-  await userEvent.click(screen.getByRole("button", { name: "Изменить" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Изменить подписку sub1" }));
   const dialog = screen.getByRole("dialog", { name: /Подписка: sub1/ });
-  for (const section of ["Идентификация", "Обновление", "Параметры"]) {
-    expect(within(dialog).getByRole("heading", { name: section })).toBeVisible();
-  }
   expect(within(dialog).getByLabelText("Имя подписки")).toHaveValue("sub1");
-  expect(within(dialog).getByRole("button", { name: "Отмена" })).toBeVisible();
-  expect(within(dialog).getByRole("button", { name: "Сохранить" })).toBeVisible();
+  expect(within(dialog).getByRole("button", { name: "Проверка и фильтры" })).toBeVisible();
+  expect(within(dialog).getByRole("button", { name: "Серверы из подписки" })).toBeVisible();
+  expect(within(dialog).getByRole("button", { name: "Готово" })).toBeEnabled();
 
   await userEvent.click(within(dialog).getByRole("button", { name: "Отмена" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   expect(screen.queryByLabelText("Имя подписки")).not.toBeInTheDocument();
 });
 
-it("opens a group editor in a window with its own sections and footer", async () => {
-  await enterProxyEdit(withProxies({ outbounds: [OUTBOUND], groups: [GROUP] }));
-  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  expect(screen.queryByLabelText("Тег группы")).not.toBeInTheDocument();
-
-  await userEvent.click(screen.getByRole("button", { name: "Изменить" }));
+it("opens a group dialog with type and members, no section headings", async () => {
+  mount(<ProxiesEditor />, withProxies({ outbounds: [OUTBOUND], groups: [GROUP] }));
+  await userEvent.click(await screen.findByRole("button", { name: "Изменить группу pool" }));
   const dialog = screen.getByRole("dialog", { name: /Группа выходов: pool/ });
-  for (const section of ["Идентификация", "Состав"]) {
-    expect(within(dialog).getByRole("heading", { name: section })).toBeVisible();
-  }
   expect(within(dialog).getByLabelText("Тег группы")).toHaveValue("pool");
-  expect(within(dialog).getByRole("button", { name: "Отмена" })).toBeVisible();
-  expect(within(dialog).getByRole("button", { name: "Сохранить" })).toBeVisible();
+  expect(within(dialog).getByLabelText("Тип группы")).toBeVisible();
+  expect(within(dialog).getByRole("checkbox", { name: "alpha" })).toBeChecked();
+  expect(within(dialog).getByRole("button", { name: "Готово" })).toBeEnabled();
 
-  await userEvent.click(within(dialog).getByRole("button", { name: "Отмена" }));
+  await userEvent.click(within(dialog).getByRole("button", { name: "Готово" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  expect(screen.queryByLabelText("Тег группы")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Сохранить" })).toBeVisible();
 });

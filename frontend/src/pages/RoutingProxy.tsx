@@ -33,7 +33,6 @@ import { FormActions, FormGrid, FormWide } from "../components/Form";
 import { InfoNote } from "../components/InfoNote";
 import { InlineStatus } from "../components/InlineStatus";
 import { PageSection } from "../components/PageSection";
-import { ValueTabs } from "../components/Tabs";
 import { Select, SelectField } from "../components/Select";
 import { Toggle } from "../components/Toggle";
 import { hostValid, nameValid, portValid, engineTagValid } from "../components/validators";
@@ -68,7 +67,6 @@ const SUBSCRIPTION_FORMATS: ProxySubscription["format"][] = [
   "v2ray",
   "base64",
 ];
-const GROUP_TYPES: ProxyGroup["type"][] = ["selector", "urltest"];
 /** The generator always owns this tag for its implicit local direct outbound. */
 const RESERVED_TAG = "direct";
 
@@ -181,6 +179,36 @@ function localCleared(type: ProxyOutbound["type"]): Partial<ProxyOutbound> {
 
 const transportTypes = ["none", "http", "ws", "grpc", "httpupgrade"] as const;
 
+const OUTBOUND_TYPE_LABELS: Record<ProxyOutbound["type"], string> = {
+  direct: "Direct",
+  block: "Block",
+  shadowsocks: "Shadowsocks",
+  vmess: "VMess",
+  vless: "VLESS",
+  trojan: "Trojan",
+  hysteria2: "Hysteria2",
+  tuic: "TUIC",
+  naive: "Naive",
+  mieru: "Mieru",
+};
+const GROUP_TYPE_LABELS: Record<ProxyGroup["type"], string> = {
+  selector: "Селектор",
+  urltest: "URL-test",
+};
+const SUBSCRIPTION_FORMAT_LABELS: Record<ProxySubscription["format"], string> = {
+  auto: "Авто",
+  "sing-box": "sing-box",
+  clash: "Clash",
+  v2ray: "V2Ray",
+  base64: "Base64",
+};
+
+const outboundDescription = (o: ProxyOutbound) => [
+  o.server ? `${o.server}:${o.port ?? "—"}` : "—",
+  o.transport?.type,
+  o.tls ? (o.tls_server_name ? `TLS ${o.tls_server_name}` : "TLS") : undefined,
+].filter(Boolean).join(" · ");
+
 function OutboundProtocolFields({ outbound: o, update, redactIncoming = false }: { outbound: ProxyOutbound; update: (v: Partial<ProxyOutbound>) => void; redactIncoming?: boolean }) {
   const transport = o.transport;
   const type = o.type;
@@ -221,31 +249,29 @@ function OutboundProtocolFields({ outbound: o, update, redactIncoming = false }:
     </>}
     {tlsType && <>
       <Toggle label="TLS" value={o.tls} onChange={(tls) => update({ tls })} />
-      {o.tls && <>
-        <Field label="TLS имя сервера (SNI)" value={o.tls_server_name ?? ""} valid={!o.tls_server_name || hostValid(o.tls_server_name)}
-          onChange={(v) => update({ tls_server_name: v || null })} />
-        <Toggle label="Не проверять сертификат" value={o.tls_insecure} onChange={(tls_insecure) => update({ tls_insecure })} />
-        {o.tls_insecure && <InfoNote>Отключение проверки сертификата снижает защиту от подмены сервера.</InfoNote>}
-        {(type === "vless" || type === "vmess") && <Field label="Fingerprint uTLS" value={o.tls_utls_fingerprint ?? ""}
-          onChange={(tls_utls_fingerprint) => update({ tls_utls_fingerprint: tls_utls_fingerprint || null })} />}
-        {type === "vless" && <>
-          <Field label="Reality public key" value={o.reality_public_key ?? ""}
-            onChange={(reality_public_key) => update({ reality_public_key: reality_public_key || null })} />
-          <Field label="Reality short ID" value={o.reality_short_id ?? ""}
-            onChange={(reality_short_id) => update({ reality_short_id: reality_short_id || null })} />
-        </>}
-      </>}
+      {o.tls && <Field label="TLS имя сервера (SNI)" value={o.tls_server_name ?? ""} valid={!o.tls_server_name || hostValid(o.tls_server_name)}
+        onChange={(v) => update({ tls_server_name: v || null })} />}
+      {o.tls && <Toggle label="Не проверять сертификат" value={o.tls_insecure} onChange={(tls_insecure) => update({ tls_insecure })} />}
     </>}
-    <Field label="Локальный admin_listen" value={o.admin_listen ?? ""} hint="Только loopback: 127.0.0.1[:port]"
-      valid={!o.admin_listen || loopbackValid(o.admin_listen)} onChange={(v) => update({ admin_listen: v || null })} />
   </>;
 }
 
-const outboundDescription = (o: ProxyOutbound) => [
-  o.server ? `${o.server}:${o.port ?? "—"}` : "—",
-  o.transport?.type,
-  o.tls_server_name ? `SNI ${o.tls_server_name}` : undefined,
-].filter(Boolean).join(" · ");
+/** Protocol fields that most operators never touch; hidden behind "Дополнительно". */
+function OutboundExtraFields({ outbound: o, update }: { outbound: ProxyOutbound; update: (v: Partial<ProxyOutbound>) => void }) {
+  const type = o.type;
+  return <>
+    {o.tls && (type === "vless" || type === "vmess") && <Field label="Fingerprint uTLS" value={o.tls_utls_fingerprint ?? ""}
+      onChange={(tls_utls_fingerprint) => update({ tls_utls_fingerprint: tls_utls_fingerprint || null })} />}
+    {o.tls && type === "vless" && <>
+      <Field label="Reality public key" value={o.reality_public_key ?? ""}
+        onChange={(reality_public_key) => update({ reality_public_key: reality_public_key || null })} />
+      <Field label="Reality short ID" value={o.reality_short_id ?? ""}
+        onChange={(reality_short_id) => update({ reality_short_id: reality_short_id || null })} />
+    </>}
+    <Field label="Локальный адрес администрирования" value={o.admin_listen ?? ""} hint="Только loopback: 127.0.0.1[:port]"
+      valid={!o.admin_listen || loopbackValid(o.admin_listen)} onChange={(v) => update({ admin_listen: v || null })} />
+  </>;
+}
 
 function SubscriptionCard({ subscription, editable, canFetch = true, onChange, onProposal }: {
   subscription: ProxySubscription;
@@ -319,7 +345,7 @@ function SubscriptionCard({ subscription, editable, canFetch = true, onChange, o
     try { setStored(await api.subscriptionMembers(subscription.name)); }
     catch (err) { setError(err); }
   };
-  return <Card title={editable ? "Участники подписки" : subscription.name || "Новая подписка"}>
+  return <>
     <InlineStatus tone={lastError ? "red" : proposal ? "green" : "unknown"}
       text={`${subscription.enabled ? "Включена" : "Выключена"} · ${result && !proposal ? "Настройки изменены — выполните просмотр снова" : status} · Серверов: ${members.length} · Активный: ${subscription.active_member || "не выбран"}${lastError ? ` · Ошибка: ${lastError}` : ""}`} />
     <ErrorNotice error={error} />
@@ -330,11 +356,12 @@ function SubscriptionCard({ subscription, editable, canFetch = true, onChange, o
       <Button disabled={busy || !members.length} onClick={() => void checkAll()}>Проверить всё</Button>
       {editable && proposal && <Button onClick={() => { onProposal?.(proposal.outbounds, proposal.groups); setAppliedSkipped(proposal.skipped); setStatus("Предложение добавлено в форму; сохраните изменения и проверьте их перед применением"); }}>Добавить выбранное</Button>}
     </FormActions>
-    {proposal && "added" in proposal && <InfoNote>Изменения: добавлено {proposal.added.length}, обновлено {proposal.updated.length}, без изменений {proposal.unchanged.length}, сирот {proposal.orphans.length}.</InfoNote>}
-    {proposal && proposal.skipped.length > 0 && <InfoNote>Пропущено: {proposal.skipped.length}. {proposal.skipped.map((row) => `Строка ${row.line}: ${row.reason}`).join("; ")}</InfoNote>}
-    {!proposal && appliedSkipped.length > 0 && <InfoNote>Пропущено при последнем предложении: {appliedSkipped.map((row) => `Строка ${row.line}: ${row.reason}`).join("; ")}</InfoNote>}
+    {proposal && "added" in proposal && <InlineStatus tone="blue"
+      text={`Изменения: добавлено ${proposal.added.length}, обновлено ${proposal.updated.length}, без изменений ${proposal.unchanged.length}, сирот ${proposal.orphans.length}.`} />}
+    {proposal && proposal.skipped.length > 0 && <Typography variant="body2" color="warning.main">Пропущено: {proposal.skipped.length}. {proposal.skipped.map((row) => `Строка ${row.line}: ${row.reason}`).join("; ")}</Typography>}
+    {!proposal && appliedSkipped.length > 0 && <Typography variant="body2" color="warning.main">Пропущено при последнем предложении: {appliedSkipped.map((row) => `Строка ${row.line}: ${row.reason}`).join("; ")}</Typography>}
     {proposal && "orphans" in proposal && proposal.orphans.length > 0 &&
-      <InfoNote>Сироты: {proposal.orphans.length}. Они сохранены в предложении; не удаляются автоматически.</InfoNote>}
+      <Typography variant="body2" color="warning.main">Сироты: {proposal.orphans.length}. Они сохранены в предложении; не удаляются автоматически.</Typography>}
     {members.length > 0 && <>
       <PageSection title={`Серверы (${members.length})`}>
       <DataTable heads={["Сервер", "Протокол", "Транспорт", "SNI / защита", "Задержка", "Действия"]}
@@ -349,113 +376,47 @@ function SubscriptionCard({ subscription, editable, canFetch = true, onChange, o
         options={[{ value: "", label: "Не выбран" }, ...members.filter((m) => !excluded.includes(m.tag)).map((m) => ({ value: m.tag, label: m.label }))]}
         onChange={(value) => onChange?.({ active_member: value || null })} />}
     </>}
-    {editable && <PageSection title={`Исключённые (${excluded.length})`}>
-      {excluded.length ? excluded.map((tag) => <div key={tag}>{members.find((m) => m.tag === tag)?.label ?? tag}
-        <Button onClick={() => onChange?.({ excluded_members: excluded.filter((x) => x !== tag) })}>Вернуть</Button></div>) : <InfoNote>Нет исключённых участников</InfoNote>}
+    {editable && excluded.length > 0 && <PageSection title={`Исключённые (${excluded.length})`}>
+      {excluded.map((tag) => <div key={tag}>{members.find((m) => m.tag === tag)?.label ?? tag}
+        <Button onClick={() => onChange?.({ excluded_members: excluded.filter((x) => x !== tag) })}>Вернуть</Button></div>)}
     </PageSection>}
-  </Card>;
+  </>;
 }
 
-function ProxiesView({ settings, readonly }: { settings: ProxySettings; readonly: boolean }) {
-  const { configuration } = useConfiguration();
-  const [tab, setTab] = useState<"outbounds" | "subscriptions">("outbounds");
-  const runtime = useQuery({
-    queryKey: queryKeys.compositeRuntime(),
-    queryFn: api.runtimeProxies,
-    enabled: tab === "outbounds" && settings.groups.some((group) => group.exits?.length),
-    refetchInterval: 30_000,
-    retry: false,
-  });
-  return (
-    <>
-      <ValueTabs value={tab} change={setTab} tabs={[
-        { value: "outbounds", label: "Прокси-выходы" }, { value: "subscriptions", label: "Подписки" },
-      ]} />
-      <InfoNote>
-        Секреты выходов и подписок не отображаются: они хранятся на сервере в
-        зашифрованном виде и возвращаются замаскированными. Ввод нового секрета
-        заменяет сохранённый; пустое поле оставляет прежний.
-      </InfoNote>
-      {tab === "outbounds" && <Card title="Прокси-выходы">
-        <DataTable
-          heads={["Тег", "Тип", "Сервер", "Действия"]}
-          rows={settings.outbounds.map((o) => [
-            o.tag,
-            <Badge>{o.type}</Badge>,
-            outboundDescription(o),
-            "—",
-          ])}
-          empty={
-            <EmptyState title="Нет прокси-выходов">
-              Добавьте выход (например, shadowsocks или vless), чтобы направить
-              трафик через него.
-            </EmptyState>
-          }
-        />
-      </Card>}
-      {tab === "subscriptions" && <Card title="Подписки">
-        <InfoNote>Предпросмотр и ручной запрос не применяют изменения к движку. Заголовки пока не поддерживаются безопасным загрузчиком.</InfoNote>
-        {settings.subscriptions.length ? settings.subscriptions.map((s) =>
-          <SubscriptionCard key={s.name} subscription={s} editable={false} canFetch={!readonly} />) :
-          <EmptyState title="Нет подписок">Добавьте подписку в настройки.</EmptyState>}
-      </Card>}
-      {tab === "outbounds" && <Card title="Группы выходов">
-        <DataTable
-          heads={["Тег", "Тип", "Выходы", "URL"]}
-          rows={settings.groups.map((g) => [
-            g.tag,
-            <Badge>{g.type}</Badge>,
-            groupDescription(g, configuration),
-            g.url ? "https://•••" : "—",
-          ])}
-          empty={
-            <EmptyState title="Нет групп">
-              Группа selector или urltest собирает выходы по тегам и выбирает
-              конечный выход для unmatched-трафика.
-            </EmptyState>
-          }
-        />
-        {settings.groups.some((g) => g.exits?.length) && <>
-          <InfoNote>Состояние ниже — от работающего sing-box, не от сохранённых настроек. Проверка URL-test показывает доступность выхода до проверочного URL; handshake туннеля и выбранный канал сами по себе её не доказывают.</InfoNote>
-          <ErrorNotice error={runtime.error} />
-          {settings.groups.filter((g) => g.exits?.length).map((g) => {
-            const active = runtime.isSuccess ? runtime.data?.proxies?.[g.tag] : undefined;
-            return <PageSection key={g.tag} title={`Группа ${g.tag}`}>
-              <InlineStatus tone={active?.now ? "blue" : "unknown"}
-                text={active?.now ? `Сейчас выбран выход: ${active.now}` : "Активный выход неизвестен"} />
-              {(active?.all ?? []).map((tag) => {
-                const sample = runtime.data?.proxies?.[tag]?.history?.at(-1);
-                const sampledAt = sample?.time ? Date.parse(sample.time) : NaN;
-                const fresh = Number.isFinite(sampledAt) && sampledAt <= Date.now() &&
-                  Date.now() - sampledAt <= (g.interval_minutes ?? 10) * 120_000 + 60_000;
-                const measured = fresh && typeof sample?.delay === "number" && Number.isFinite(sample.delay) && sample.delay >= 0;
-                const healthy = measured && (sample?.delay ?? 0) > 0;
-                return <InlineStatus key={tag} tone={!measured ? "unknown" : healthy ? "green" : "red"}
-                  text={`${tag}: ${!measured ? "нет свежей проверки" : healthy ? `URL доступен (${sample.delay} мс)` : "URL недоступен"}`} />;
-              })}
-            </PageSection>;
-          })}
-        </>}
-      </Card>}
-    </>
-  );
-}
+const NEW_OUTBOUND = (): ProxyOutbound => ({
+  tag: "", type: "shadowsocks", server: "", port: null, secret: null, method: null,
+  tls: false, tls_server_name: null, tls_insecure: false, admin_listen: null,
+});
+const NEW_GROUP = (): ProxyGroup => ({
+  tag: "", type: "selector", outbounds: [], url: null, interval_minutes: null, tolerance_ms: null,
+});
+const NEW_SUBSCRIPTION = (): ProxySubscription => ({
+  name: "", url: "", format: "auto", interval_hours: 24, enabled: false, mode: "selector",
+  url_test: null, test_interval_minutes: null, test_tolerance_ms: null, headers: [],
+  filter_include: null, filter_exclude: null, active_member: null, excluded_members: [],
+  inline: false, inline_content: null,
+});
+
+type EditorTarget = { kind: "outbound" | "group" | "subscription"; index: number };
 
 /**
- * Draft-only editor for the `proxies` contract section (outbounds,
- * subscriptions, groups). Saves the whole configuration as a draft — nothing is
- * applied. Read-only for an operator.
+ * Draft-only editor for the `proxies` contract section (outbounds, subscriptions,
+ * groups). Everything is on one surface: tables and in-row actions, one dialog per
+ * item, and one page footer that saves the working copy as a draft. Nothing is
+ * applied. Operators get no edit controls.
  */
 export function ProxiesEditor() {
-  const { configuration, version, user } = useConfiguration();
+  const { configuration, user } = useConfiguration();
   const editor = useDraftEditor<ProxySettings>();
   const readonly = user?.role === "operator";
+  const [importOpen, setImportOpen] = useState(false);
   const [importText, setImportText] = useState("");
   const [importError, setImportError] = useState<Error | null>(null);
   const [importCount, setImportCount] = useState(0);
-  const [selected, setSelected] = useState<number[]>([]);
-  const [activeEditor, setActiveEditor] = useState<{ kind: "outbound" | "subscription" | "group"; index: number } | null>(null);
-  const closeEditor = () => setActiveEditor(null);
+  const [activeEditor, setActiveEditor] = useState<EditorTarget | null>(null);
+  const [outboundDraft, setOutboundDraft] = useState<ProxyOutbound | null>(null);
+  const [groupDraft, setGroupDraft] = useState<ProxyGroup | null>(null);
+  const [subscriptionDraft, setSubscriptionDraft] = useState<ProxySubscription | null>(null);
   const [incomingSecrets, setIncomingSecrets] = useState<string[]>([]);
   const [editedHeaders, setEditedHeaders] = useState<number[]>([]);
   const [editedInline, setEditedInline] = useState<number[]>([]);
@@ -465,6 +426,96 @@ export function ProxiesEditor() {
   const patch = (value: Partial<ProxySettings>) =>
     editor.setValue({ ...current, ...value });
 
+  const runtime = useQuery({
+    queryKey: queryKeys.compositeRuntime(),
+    queryFn: api.runtimeProxies,
+    enabled: current.groups.some((group) => group.exits?.length),
+    refetchInterval: 30_000,
+    retry: false,
+  });
+
+  const closeEditor = () => setActiveEditor(null);
+  const duplicateOutbound = () => {
+    if (!outboundDraft || activeEditor?.kind !== "outbound") return;
+    const occupied = new Set([
+      RESERVED_TAG, ...current.outbounds.map((o) => o.tag), ...current.groups.map((g) => g.tag),
+    ]);
+    let n = 1;
+    let suffix = "_copy";
+    let tag = `${outboundDraft.tag.slice(0, 31 - suffix.length)}${suffix}`;
+    while (occupied.has(tag)) {
+      suffix = `_copy${++n}`;
+      tag = `${outboundDraft.tag.slice(0, 31 - suffix.length)}${suffix}`;
+    }
+    setOutboundDraft({ ...outboundDraft, tag });
+    setActiveEditor({ kind: "outbound", index: current.outbounds.length });
+  };
+  const openOutbound = (index: number) => {
+    setOutboundDraft({ ...(current.outbounds[index] ?? NEW_OUTBOUND()) });
+    setActiveEditor({ kind: "outbound", index });
+  };
+  const openGroup = (index: number) => {
+    setGroupDraft({ ...(current.groups[index] ?? NEW_GROUP()) });
+    setActiveEditor({ kind: "group", index });
+  };
+  const openSubscription = (index: number) => {
+    setEditedUrls([]);
+    setEditedHeaders([]);
+    setEditedInline([]);
+    setSubscriptionDraft({ ...(current.subscriptions[index] ?? NEW_SUBSCRIPTION()) });
+    setActiveEditor({ kind: "subscription", index });
+  };
+
+  const commitOutbound = () => {
+    if (!outboundDraft || activeEditor?.kind !== "outbound") return;
+    const index = activeEditor.index;
+    const exists = index < current.outbounds.length;
+    patch({
+      outbounds: exists
+        ? current.outbounds.map((row, i) => i === index ? outboundDraft : row)
+        : [...current.outbounds, outboundDraft],
+    });
+    if (outboundDraft.secret && "plaintext" in outboundDraft.secret) {
+      setIncomingSecrets((tags) => tags.includes(outboundDraft.tag) ? tags : [...tags, outboundDraft.tag]);
+    }
+    closeEditor();
+  };
+  const commitGroup = () => {
+    if (!groupDraft || activeEditor?.kind !== "group") return;
+    const index = activeEditor.index;
+    patch({
+      groups: index < current.groups.length
+        ? current.groups.map((row, i) => i === index ? groupDraft : row)
+        : [...current.groups, groupDraft],
+    });
+    closeEditor();
+  };
+  const commitSubscription = () => {
+    if (!subscriptionDraft || activeEditor?.kind !== "subscription") return;
+    const index = activeEditor.index;
+    const s = subscriptionDraft;
+    const previous = current.subscriptions[index];
+    const group = current.groups.find((g) => g.tag === s.name);
+    const groups = current.groups.map((g) => {
+      if (g.tag !== s.name) return g;
+      const excluded = s.excluded_members ?? [];
+      const selected = s.active_member;
+      return {
+        ...g,
+        outbounds: [...new Set([...g.outbounds,
+          ...(previous?.excluded_members ?? []).filter((tag) => current.outbounds.some((o) => o.tag === tag)),
+        ])].filter((tag) => !excluded.includes(tag))
+          .sort((a, b) => a === selected ? -1 : b === selected ? 1 : 0),
+      };
+    });
+    patch({
+      subscriptions: index < current.subscriptions.length
+        ? current.subscriptions.map((row, i) => i === index ? s : row)
+        : [...current.subscriptions, s],
+      ...(group ? { groups } : {}),
+    });
+    closeEditor();
+  };
   const importLinks = () => {
     const parsed = parseShareLinks(importText);
     const occupied = new Set([
@@ -517,30 +568,8 @@ export function ProxiesEditor() {
     const tags = indices.map((i) => kind === "outbound" ? current.outbounds[i].tag : current.groups[i].tag);
     setPendingDelete({ tags, indices, kind, refs: references(tags) });
   };
-  const removeSelected = () => {
-    if (!selected.length) return;
-    requestDelete(selected, "outbound");
-  };
-  const duplicateSelected = () => {
-    if (!selected.length) return;
-    const occupied = new Set([
-      RESERVED_TAG,
-      ...current.outbounds.map((o) => o.tag),
-      ...current.groups.map((g) => g.tag),
-    ]);
-    const copies = current.outbounds.filter((_, index) => selected.includes(index)).map((o) => {
-      let n = 1;
-      let suffix = "_copy";
-      let tag = `${o.tag.slice(0, 31 - suffix.length)}${suffix}`;
-      while (occupied.has(tag)) {
-        suffix = `_copy${++n}`;
-        tag = `${o.tag.slice(0, 31 - suffix.length)}${suffix}`;
-      }
-      occupied.add(tag);
-      return { ...o, tag };
-    });
-    patch({ outbounds: [...current.outbounds, ...copies] });
-    setSelected([]);
+  const deleteSubscription = (index: number) => {
+    patch({ subscriptions: current.subscriptions.filter((_, i) => i !== index) });
   };
 
   const allTags = [
@@ -565,22 +594,6 @@ export function ProxiesEditor() {
     current.subscriptions.every(subscriptionValid) &&
     current.groups.every((g) => groupValid(g, allTags, memberChoices));
 
-  const begin = () => {
-    setEditedHeaders([]);
-    setEditedInline([]);
-    setEditedUrls([]);
-    setSelected([]);
-    closeEditor();
-    setImportText("");
-    setImportError(null);
-    setImportCount(0);
-    editor.begin({
-      enabled: configuration.proxies.enabled,
-      outbounds: [...configuration.proxies.outbounds],
-      subscriptions: [...configuration.proxies.subscriptions],
-      groups: [...configuration.proxies.groups],
-    });
-  };
   const save = async () => {
     if (readonly || !valid) return;
     await editor.save((value) => ({
@@ -596,572 +609,353 @@ export function ProxiesEditor() {
     }));
   };
 
-  const groupRefs = (tag: string) => allTags.filter((t) => t !== tag);
+  const runtimeBlock = current.groups.some((g) => g.exits?.length) && <>
+    <ErrorNotice error={runtime.error} />
+    {current.groups.filter((g) => g.exits?.length).map((g) => {
+      const active = runtime.isSuccess ? runtime.data?.proxies?.[g.tag] : undefined;
+      return <PageSection key={g.tag} title={`Группа ${g.tag}`} subtitle="Работающий движок">
+        <InlineStatus tone={active?.now ? "blue" : "unknown"}
+          text={active?.now ? `Сейчас выбран выход: ${active.now}` : "Активный выход неизвестен"} />
+        {(active?.all ?? []).map((tag) => {
+          const sample = runtime.data?.proxies?.[tag]?.history?.at(-1);
+          const sampledAt = sample?.time ? Date.parse(sample.time) : NaN;
+          const fresh = Number.isFinite(sampledAt) && sampledAt <= Date.now() &&
+            Date.now() - sampledAt <= (g.interval_minutes ?? 10) * 120_000 + 60_000;
+          const measured = fresh && typeof sample?.delay === "number" && Number.isFinite(sample.delay) && sample.delay >= 0;
+          const healthy = measured && (sample?.delay ?? 0) > 0;
+          return <InlineStatus key={tag} tone={!measured ? "unknown" : healthy ? "green" : "red"}
+            text={`${tag}: ${!measured ? "нет свежей проверки" : healthy ? `URL доступен (${sample.delay} мс)` : "URL недоступен"}`} />;
+        })}
+      </PageSection>;
+    })}
+  </>;
 
   return (
     <>
       <ErrorNotice error={editor.error} />
-      <InfoNote>Прокси-выходы — сохранённые настройки, не проверка доступности. Секция выходов {current.enabled ? "задана включённой" : "выключена"}; TProxy настраивается отдельно и меняет трафик только после применения.</InfoNote>
-      <ConfirmDialog open={!!pendingDelete} title="Удалить выходы из настроек?"
+      <ConfirmDialog open={!!pendingDelete}
+        title={pendingDelete?.kind === "group"
+          ? `Удалить группу ${pendingDelete.tags.join(", ")}?`
+          : pendingDelete && pendingDelete.tags.length > 1 ? "Удалить выбранные выходы?" : `Удалить выход ${pendingDelete?.tags.join(", ") ?? ""}?`}
         body={`Ссылки на ${pendingDelete?.tags.join(", ")}: ${pendingDelete?.refs.join(", ") || "нет"}. Зависимые правила после удаления потребуют исправления.`}
         confirmLabel="Удалить" cancelLabel="Отмена" danger
         onCancel={() => setPendingDelete(null)} onConfirm={() => {
           if (pendingDelete?.kind === "outbound") {
             patch({ outbounds: current.outbounds.filter((_, i) => !pendingDelete.indices.includes(i)) });
-            setSelected([]);
           } else if (pendingDelete) {
             patch({ groups: current.groups.filter((_, i) => !pendingDelete.indices.includes(i)) });
           }
           closeEditor();
           setPendingDelete(null);
         }} />
-      {!editor.isEdit ? (
-        <>
-          <div className="toolbar-actions">
-            <Button disabled={!version || readonly} onClick={begin}>
-              Редактировать
-            </Button>
-          </div>
-          {readonly && (
-            <InfoNote>Режим оператора: прокси-выходы только для просмотра.</InfoNote>
-          )}
-          <ProxiesView settings={current} readonly={readonly} />
-        </>
-      ) : (
-        <>
-          <Card title="Прокси-выходы">
-            <DataTable heads={["Тег", "Тип", "Сервер", "Действия"]}
-              rows={current.outbounds.map((o, index) => [o.tag || "Новый выход", <Badge>{o.type}</Badge>,
-                outboundDescription(o), <><Checkbox inputProps={{ "aria-label": `Выбрать выход ${o.tag}` }}
-                  checked={selected.includes(index)} onChange={(_, checked) => setSelected(checked ? [...selected, index] : selected.filter((i) => i !== index))} />
-                  <Button aria-label={`Изменить выход ${o.tag || index + 1}`}
-                    onClick={() => setActiveEditor({ kind: "outbound", index })}>Изменить</Button></>])}
-              empty={<EmptyState title="Нет прокси-выходов">Добавьте выход или примените предложение подписки.</EmptyState>} />
-            <FormGrid>
-              <FormWide>
-                <FormControlLabel
-                  label="Выбрать все выходы"
-                  control={
-                    <Checkbox
-                      aria-label="Выбрать все выходы"
-                      checked={current.outbounds.length > 0 && selected.length === current.outbounds.length}
-                      indeterminate={selected.length > 0 && selected.length < current.outbounds.length}
-                      onChange={(_, checked) => setSelected(checked ? current.outbounds.map((_, i) => i) : [])}
-                    />
-                  }
-                />
-              </FormWide>
-              <FormActions>
-                <Button disabled={!selected.length} onClick={removeSelected}>Удалить выбранные</Button>
-                <Button disabled={!selected.length} onClick={duplicateSelected}>Дублировать выбранные</Button>
-              </FormActions>
-            </FormGrid>
-            {current.outbounds.map((o, index) => {
-              if (activeEditor?.kind !== "outbound" || activeEditor.index !== index) return null;
-              const update = (v: Partial<ProxyOutbound>) =>
-                patch({
-                  outbounds: current.outbounds.map((row, i) =>
-                    i === index ? { ...row, ...v } : row,
-                  ),
-                });
-              return (
-                <Dialog key={index} open onClose={editor.saving ? undefined : closeEditor} fullWidth maxWidth="md" id={`outbound-editor-${index}`} aria-labelledby="outbound-editor-title">
-                  <DialogTitle sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <span id="outbound-editor-title">Прокси-выход: {o.tag || "Новый выход"}</span>
-                    <DeleteButton label={`Удалить выход ${o.tag || index + 1}`}
-                      onClick={() => requestDelete([index], "outbound")} />
-                  </DialogTitle>
-                  <DialogContent>
-                  <PageSection title="Идентификация"><FormGrid>
-                    <Field
-                      label="Тег выхода"
-                      value={o.tag}
-                      valid={nameValid(o.tag) && o.tag !== RESERVED_TAG}
-                      hint={
-                        o.tag === RESERVED_TAG
-                          ? "Тег «direct» занят генератором"
-                          : "Латиница, цифры, «_»"
-                      }
-                      onChange={(tag) => update({ tag })}
-                    />
-                  </FormGrid></PageSection>
-                  <PageSection title="Подключение"><FormGrid>
-                    <SelectField
-                      label="Тип"
-                      value={o.type}
-                      options={OUTBOUND_TYPES}
-                      onChange={(type) => update(localCleared(type))}
-                    />
-                    {!LOCAL_TYPES.includes(o.type) && (
-                      <>
-                        <Field
-                          label="Сервер"
-                          value={o.server ?? ""}
-                          valid={!!o.server?.trim() && hostValid(o.server)}
-                          placeholder="example.com"
-                          onChange={(server) => update({ server })}
-                        />
-                        <Field
-                          label="Порт"
-                          type="number"
-                          value={o.port ?? ""}
-                          valid={portValid(o.port ?? 0)}
-                          onChange={(v) =>
-                            update({ port: v === "" ? null : Number(v) })
-                          }
-                        />
-                      </>
-                    )}
-                  </FormGrid></PageSection>
-                  <PageSection title="Правила"><FormGrid>
-                    {!LOCAL_TYPES.includes(o.type) && <OutboundProtocolFields outbound={o} update={update} redactIncoming={incomingSecrets.includes(o.tag)} />}
-                  </FormGrid></PageSection>
-                  <EditorFooter saving={editor.saving} valid={valid} cancel={closeEditor} save={() => void save()} />
-                  </DialogContent>
-                </Dialog>
-              );
-            })}
-            <FormActions>
-              <Button
-                onClick={() => {
-                  setActiveEditor({ kind: "outbound", index: current.outbounds.length });
-                  patch({
-                    outbounds: [
-                      ...current.outbounds,
-                      {
-                        tag: "",
-                        type: "shadowsocks",
-                        server: "",
-                        port: null,
-                        secret: null,
-                        method: null,
-                        tls: false,
-                        tls_server_name: null,
-                        tls_insecure: false,
-                        admin_listen: null,
-                      },
-                    ],
-                  });
-                }}
-              >
-                + Добавить выход
-              </Button>
-            </FormActions>
-          </Card>
 
-          <Card title="Импорт ссылок">
-            <FormGrid>
-              <FormWide>
-                <Field
-                  label="Ссылки для импорта (по одной в строке)"
-                  multiline
-                  value={importText}
-                  onChange={setImportText}
-                />
-              </FormWide>
-              <FormActions>
-                <Button disabled={!importText.trim()} onClick={importLinks}>Импортировать</Button>
-              </FormActions>
-              <FormWide>
-                <ErrorNotice error={importError} />
-                {importCount > 0 && <InfoNote>Импортировано выходов: {importCount}</InfoNote>}
-              </FormWide>
-            </FormGrid>
-          </Card>
+      <Card title="Выходы">
+        <div className="proxy-table"><DataTable heads={["Тег", "Тип", "Сервер", ""]}
+          rows={current.outbounds.map((o, index) => [
+            o.tag, <Badge>{OUTBOUND_TYPE_LABELS[o.type]}</Badge>, outboundDescription(o),
+            <div className="proxy-actions">
+              <Button aria-label={`Изменить выход ${o.tag || index + 1}`} disabled={readonly}
+                onClick={() => openOutbound(index)}>Изменить</Button>
+              {!readonly && <DeleteButton label={`Удалить выход ${o.tag || index + 1}`}
+                onClick={() => requestDelete([index], "outbound")} />}
+            </div>,
+          ])}
+          empty={<EmptyState title="Нет прокси-выходов">Добавьте выход или импортируйте ссылки.</EmptyState>} /></div>
+        {!readonly && <FormActions>
+          <Button onClick={() => { setImportError(null); setImportCount(0); setImportOpen(true); }}>Импортировать ссылки</Button>
+          <Button onClick={() => openOutbound(current.outbounds.length)}>Добавить выход</Button>
+        </FormActions>}
+      </Card>
 
-          <Card title="Подписки">
-            <InfoNote>Предпросмотр и обновление возвращают предложение. Сохранение и применение — отдельные действия. Заголовки пока не принимаются безопасным загрузчиком.</InfoNote>
-            {current.subscriptions.map((s, index) =>
-              <Card key={index} title={s.name || "Новая подписка"}
-                action={<Button onClick={() => setActiveEditor({ kind: "subscription", index })}>Изменить</Button>}>
-                <InlineStatus tone={s.enabled ? "green" : "unknown"} text={s.enabled ? "Включена" : "Выключена"} />
-              </Card>)}
-            {current.subscriptions.map((s, index) => {
-              if (activeEditor?.kind !== "subscription" || activeEditor.index !== index) return null;
-              const update = (v: Partial<ProxySubscription>) => {
-                const group = current.groups.find((g) => g.tag === s.name);
-                const selected = v.active_member;
-                const excluded = v.excluded_members;
-                patch({
-                  subscriptions: current.subscriptions.map((row, i) =>
-                    i === index ? { ...row, ...v } : row,
-                  ),
-                  ...(group && (selected !== undefined || excluded !== undefined) ? {
-                    groups: current.groups.map((g) => g.tag !== s.name ? g : {
-                      ...g,
-                      outbounds: [...new Set([...g.outbounds,
-                        ...(s.excluded_members ?? []).filter((tag) => current.outbounds.some((o) => o.tag === tag)),
-                      ])].filter((tag) => !(excluded ?? s.excluded_members ?? []).includes(tag))
-                        .sort((a, b) => a === selected ? -1 : b === selected ? 1 : 0),
-                    }),
-                  } : {}),
-                });
-              };
-              return (
-                <Dialog key={index} open onClose={editor.saving ? undefined : closeEditor} fullWidth maxWidth="md" aria-labelledby="subscription-editor-title">
-                  <DialogTitle sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <span id="subscription-editor-title">Подписка: {s.name || "Новая подписка"}</span>
-                    <DeleteButton label={`Удалить подписку ${s.name || index + 1}`} onClick={() => {
-                      setEditedHeaders((indices) => indices.filter((i) => i !== index).map((i) => i > index ? i - 1 : i));
-                      setEditedInline((indices) => indices.filter((i) => i !== index).map((i) => i > index ? i - 1 : i));
-                      patch({ subscriptions: current.subscriptions.filter((_, i) => i !== index) });
-                      closeEditor();
-                    }} />
-                  </DialogTitle>
-                  <DialogContent>
-                  <PageSection title="Идентификация"><FormGrid>
-                    <Field
-                      label="Имя подписки"
-                      value={s.name}
-                      valid={nameValid(s.name)}
-                      onChange={(name) => update({ name })}
-                    />
-                  </FormGrid></PageSection>
-                  <PageSection title="Обновление"><FormGrid>
-                    <Toggle
-                      label="Список вручную (inline)"
-                      value={s.inline ?? false}
-                      onChange={(inline) => update({ inline, inline_content: inline ? (s.inline_content ?? "") : null })}
-                    />
-                    {s.inline ? (
-                      <FormWide>
-                        <Field
-                          label="Список вручную"
-                          multiline
-                          value={editedInline.includes(index) ? (s.inline_content ?? "") : ""}
-                          hint={!editedInline.includes(index) && s.inline_content ? "Сохранённый список скрыт; ввод заменит его" : undefined}
-                          valid={!!s.inline_content?.trim()}
-                          onChange={(inline_content) => {
-                            setEditedInline((indices) => indices.includes(index) ? indices : [...indices, index]);
-                            update({ inline_content });
-                          }}
-                        />
-                      </FormWide>
-                    ) : s.url && !editedUrls.includes(index) ? (
-                      <FormWide>
-                        <InfoNote>URL подписки: https://••• (сохранён; адрес и токен скрыты)</InfoNote>
-                        <Button onClick={() => { setEditedUrls((indices) => [...indices, index]); update({ url: "" }); }}>Заменить URL</Button>
-                      </FormWide>
-                    ) : (
-                      <Field
-                        label="URL подписки"
-                        value={s.url && editedUrls.includes(index) ? s.url : ""}
-                        valid={httpsValid(s.url)}
-                        hint="Только https://; адрес с токеном не показывается после сохранения"
-                        onChange={(url) => { setEditedUrls((indices) => indices.includes(index) ? indices : [...indices, index]); update({ url }); }}
-                      />
-                    )}
-                    <SelectField
-                      label="Формат"
-                      value={s.format}
-                      options={SUBSCRIPTION_FORMATS}
-                      onChange={(format) => update({ format })}
-                    />
-                    <Field
-                      label="Интервал, часов"
-                      type="number"
-                      value={s.interval_hours}
-                      valid={
-                        Number.isInteger(s.interval_hours) &&
-                        s.interval_hours >= 1 &&
-                        s.interval_hours <= 168
-                      }
-                      onChange={(v) =>
-                        update({ interval_hours: Number(v) })
-                      }
-                    />
-                  </FormGrid></PageSection>
-                  <PageSection title="Параметры"><FormGrid>
-                    <Select
-                      label="Режим выбора"
-                      value={s.mode ?? "selector"}
-                      options={[
-                        { value: "selector", label: "Ручной выбор" },
-                        { value: "urltest", label: "Автовыбор по скорости" },
-                      ]}
-                      onChange={(mode) => update({ mode: mode as ProxySubscription["mode"] })}
-                    />
-                    {s.mode === "urltest" && (
-                      <>
-                        <Field
-                          label="URL проверки скорости"
-                          value={s.url_test ?? ""}
-                          placeholder="https://www.gstatic.com/generate_204"
-                          valid={!s.url_test || httpsValid(s.url_test)}
-                          onChange={(v) => update({ url_test: v || null })}
-                        />
-                        <Field
-                          label="Интервал проверки, минут"
-                          type="number"
-                          value={s.test_interval_minutes ?? ""}
-                          valid={optionalRange(s.test_interval_minutes, 1, 1440)}
-                          onChange={(v) => update({ test_interval_minutes: v === "" ? null : Number(v) })}
-                        />
-                        <Field
-                          label="Допуск проверки, мс"
-                          type="number"
-                          value={s.test_tolerance_ms ?? ""}
-                          valid={optionalRange(s.test_tolerance_ms, 0, 5000)}
-                          onChange={(v) => update({ test_tolerance_ms: v === "" ? null : Number(v) })}
-                        />
-                      </>
-                    )}
-                    <FormWide><ExpertDisclosure><FormGrid>
-                    <FormWide>
-                      <Field
-                        label="Заголовки (Name: value, по одному на строку)"
-                        multiline
-                        value={editedHeaders.includes(index) ? (s.headers ?? []).join("\n") : ""}
-                        hint={!editedHeaders.includes(index) && s.headers?.length ? "Сохранённые заголовки скрыты; ввод заменит их" : "Name: value, по одному на строку"}
-                        valid={(s.headers ?? []).every((header) => !header.trim() || headerValid(header.trim()))}
-                        onChange={(v) => {
-                          setEditedHeaders((indices) => indices.includes(index) ? indices : [...indices, index]);
-                          update({ headers: lines(v) });
-                        }}
-                      />
-                    </FormWide>
-                    <Field
-                      label="Включить по regex"
-                      value={s.filter_include ?? ""}
-                      valid={regexValid(s.filter_include)}
-                      onChange={(v) => update({ filter_include: v || null })}
-                    />
-                    <Field
-                      label="Исключить по regex"
-                      value={s.filter_exclude ?? ""}
-                      valid={regexValid(s.filter_exclude)}
-                      onChange={(v) => update({ filter_exclude: v || null })}
-                    />
-                    <Field
-                      label="Активный участник"
-                      value={s.active_member ?? ""}
-                      onChange={(v) => update({ active_member: v || null })}
-                    />
-                    <FormWide>
-                      <Field
-                        label="Исключённые участники (по одному на строку)"
-                        multiline
-                        value={(s.excluded_members ?? []).join("\n")}
-                        onChange={(v) => update({ excluded_members: lines(v) })}
-                      />
-                    </FormWide>
-                    </FormGrid></ExpertDisclosure></FormWide>
-                    <Toggle
-                      label="Включена"
-                      value={s.enabled}
-                      onChange={(enabled) => update({ enabled })}
-                    />
-                  </FormGrid></PageSection>
-                  <SubscriptionCard subscription={s} editable onChange={update}
-                    onProposal={(outbounds, groups) => {
-                      if (!outbounds.length || !groups.some((g) => g.tag === s.name && g.outbounds.length)) {
-                        editor.setError(new Error("Нет доступных серверов: предложение не содержит группу выхода."));
-                        return;
-                      }
-                      const replacing = new Set(outbounds.map((o) => o.tag));
-                      setIncomingSecrets((tags) => [...tags, ...replacing]);
-                      patch({
-                        enabled: true,
-                        subscriptions: current.subscriptions.map((row, i) => i === index ? { ...row, enabled: true } : row),
-                        outbounds: [...current.outbounds.filter((o) => !replacing.has(o.tag)), ...outbounds],
-                        groups: [...current.groups.filter((g) => !groups.some((incoming) => incoming.tag === g.tag)), ...groups],
-                      });
-                    }} />
-                  </DialogContent>
-                  <DialogActions><EditorFooter saving={editor.saving} valid={valid} cancel={closeEditor} save={() => void save()} /></DialogActions>
-                </Dialog>
-              );
-            })}
-            <FormActions>
-              <Button
-                onClick={() => {
-                  setActiveEditor({ kind: "subscription", index: current.subscriptions.length });
-                  patch({
-                    subscriptions: [
-                      ...current.subscriptions,
-                      {
-                        name: "",
-                        url: "",
-                        format: "auto",
-                        interval_hours: 24,
-                        enabled: false,
-                        mode: "selector",
-                        url_test: null,
-                        test_interval_minutes: null,
-                        test_tolerance_ms: null,
-                        headers: [],
-                        filter_include: null,
-                        filter_exclude: null,
-                        active_member: null,
-                        excluded_members: [],
-                        inline: false,
-                        inline_content: null,
-                      },
-                    ],
-                  });
-                }}
-              >
-                + Подписка по URL
-              </Button>
-            </FormActions>
-          </Card>
+      <Card title="Группы">
+        <div className="proxy-table"><DataTable heads={["Тег", "Тип", "Состав", ""]}
+          rows={current.groups.map((g, index) => [
+            g.tag, <Badge>{GROUP_TYPE_LABELS[g.type]}</Badge>,
+            <>{groupDescription(g, configuration) || "Нет выходов"}
+              {g.type === "urltest" && <Typography component="span" variant="caption" color="text.secondary"> · проверка {g.interval_minutes ?? 10} мин</Typography>}</>,
+            <div className="proxy-actions">
+              <Button aria-label={`Изменить группу ${g.tag || index + 1}`} disabled={readonly}
+                onClick={() => openGroup(index)}>Изменить</Button>
+              {!readonly && <DeleteButton label={`Удалить группу ${g.tag || index + 1}`}
+                onClick={() => requestDelete([index], "group")} />}
+            </div>,
+          ])}
+          empty={<EmptyState title="Нет групп">Селектор выбирает выход вручную, URL-test — по скорости.</EmptyState>} /></div>
+        {runtimeBlock}
+        {!readonly && <FormActions>
+          <Button onClick={() => openGroup(current.groups.length)}>Добавить группу</Button>
+        </FormActions>}
+      </Card>
 
-          <Card title="Группы выходов">
-            {current.groups.map((g, index) =>
-              <Card key={index} title={g.tag || "Новая группа"}
-                action={<Button onClick={() => setActiveEditor({ kind: "group", index })}>Изменить</Button>}>
-                <Typography>{g.type} · {groupDescription(g, configuration) || "Нет выходов"}</Typography>
-              </Card>)}
-            {current.groups.map((g, index) => {
-              if (activeEditor?.kind !== "group" || activeEditor.index !== index) return null;
-              const update = (v: Partial<ProxyGroup>) =>
-                patch({
-                  groups: current.groups.map((row, i) =>
-                    i === index ? { ...row, ...v } : row,
-                  ),
-                });
-              const refs = groupRefs(g.tag);
-              const composite = compositeMode(g);
-              const exits = g.exits ?? [];
-              const hasWan = exits.some((exit) => exit.kind === "interface" &&
-                configuration.interfaces.some((iface) => iface.name === exit.interface && iface.zone === "wan"));
-              return (
-                <Dialog key={index} open onClose={editor.saving ? undefined : closeEditor} fullWidth maxWidth="md" aria-labelledby="group-editor-title">
-                  <DialogTitle sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <span id="group-editor-title">Группа выходов: {g.tag || "Новая группа"}</span>
-                    <DeleteButton label={`Удалить группу ${g.tag || index + 1}`}
-                      onClick={() => requestDelete([index], "group")} />
-                  </DialogTitle>
-                  <DialogContent>
-                  <PageSection title="Идентификация"><FormGrid>
-                    <Field
-                      label="Тег группы"
-                      value={g.tag}
-                      valid={nameValid(g.tag) && g.tag !== RESERVED_TAG}
-                      onChange={(tag) => update({ tag })}
-                    />
-                  </FormGrid></PageSection>
-                  <PageSection title="Состав"><FormGrid>
-                    <Select
-                      label="Тип группы"
-                      value={g.type}
-                      options={GROUP_TYPES.map((type) => ({ value: type, label: type, disabled: type === "selector" && composite }))}
-                      onChange={(type) => update({ type: type as ProxyGroup["type"] })}
-                    />
-                    {g.type === "urltest" && <Select label="Состав группы" value={composite ? "exits" : "outbounds"}
-                      helperText="Смена формата сохраняет ссылки. Вложенные группы доступны только в прежнем формате."
-                      options={[
-                        { value: "outbounds", label: "По тегам (прежний формат)", disabled: exits.some((exit) => exit.kind !== "outbound") },
-                        { value: "exits", label: "Туннели, интерфейсы и прокси", disabled: g.outbounds.some((tag) => !current.outbounds.some((o) => o.tag === tag)) },
-                      ]}
-                      onChange={(mode) => update(mode === "exits"
-                        ? { exits: g.outbounds.map((tag) => ({ kind: "outbound", tag })), outbounds: [] }
-                        : { exits: undefined, outbounds: exits.flatMap((exit) => exit.kind === "outbound" ? [exit.tag] : []) })} />}
-                    {composite ? <FormWide>
-                      <CompositeMembers exits={exits} choices={memberChoices} update={(members) => update({ exits: members, outbounds: [] })} />
-                      <InfoNote>WAN не добавляется автоматически. Прямой выход через WAN возможен только при явном включении интерфейса WAN в состав.</InfoNote>
-                      {hasWan && <InfoNote severity="warning">Включён WAN: группа сможет направлять трафик напрямую через этот интерфейс, мимо VPN.</InfoNote>}
-                      {exits.some((exit) => exit.kind === "outbound" && current.outbounds.some((o) => o.tag === exit.tag && o.type === "direct")) &&
-                        <InfoNote severity="warning">Включён прямой прокси-выход: трафик сможет идти обычным маршрутом хоста, мимо VPN.</InfoNote>}
-                    </FormWide> : <FormWide>
-                      <Typography variant="h2">Выходы группы</Typography>
-                      {refs.length ? (
-                        refs.map((t) => (
-                          <FormControlLabel
-                            key={t}
-                            label={t}
-                            control={
-                              <Checkbox
-                                checked={g.outbounds.includes(t)}
-                                onChange={(_, checked) =>
-                                  update({
-                                    outbounds: checked
-                                      ? [...g.outbounds, t]
-                                      : g.outbounds.filter((x) => x !== t),
-                                  })
-                                }
-                              />
-                            }
-                          />
-                        ))
-                      ) : (
-                        <InfoNote>
-                          Сначала добавьте выход или другую группу, чтобы выбрать
-                          ссылки.
-                        </InfoNote>
-                      )}
-                      {g.outbounds.filter((tag) => !allTags.includes(tag)).map((tag) =>
-                        <InfoNote key={tag}>ссылка сломана: {tag}</InfoNote>)}
-                    </FormWide>}
-                    {g.type === "urltest" && (
-                      <>
-                        <FormWide><InfoNote>URL-test проверяет каждый выход и выбирает по задержке с учётом допуска, а не по фиксированному приоритету списка. Порядок участников сохраняется; существующие соединения могут не переключиться.</InfoNote></FormWide>
-                        <Field
-                          label="URL проверки"
-                          value={g.url ?? ""}
-                          valid={!g.url || httpsValid(g.url)}
-                          onChange={(v) => update({ url: v || null })}
-                        />
-                        <Field
-                          label="Интервал проверки, минут"
-                          type="number"
-                          value={g.interval_minutes ?? ""}
-                          valid={optionalRange(g.interval_minutes, 1, 1440)}
-                          onChange={(v) => update({ interval_minutes: v === "" ? null : Number(v) })}
-                        />
-                        <Field
-                          label="Допуск, мс"
-                          type="number"
-                          value={g.tolerance_ms ?? ""}
-                          valid={optionalRange(g.tolerance_ms, 0, 5000)}
-                          hint="Пусто — по умолчанию"
-                          onChange={(v) => update({ tolerance_ms: v === "" ? null : Number(v) })}
-                        />
-                      </>
-                    )}
-                  </FormGrid></PageSection>
-                  <EditorFooter saving={editor.saving} valid={valid} cancel={closeEditor} save={() => void save()} />
-                  </DialogContent>
-                </Dialog>
-              );
-            })}
-            <FormActions>
-              <Button
-                onClick={() => {
-                  setActiveEditor({ kind: "group", index: current.groups.length });
-                  patch({
-                    groups: [
-                      ...current.groups,
-                      {
-                        tag: "",
-                        type: "selector",
-                        outbounds: [],
-                        url: null,
-                        interval_minutes: null,
-                        tolerance_ms: null,
-                      },
-                    ],
-                  });
-                }}
-              >
-                + Добавить группу
-              </Button>
-            </FormActions>
-          </Card>
+      <Card title="Подписки">
+        <div className="proxy-table"><DataTable heads={["Имя", "Адрес", "Состояние", ""]}
+          rows={current.subscriptions.map((s, index) => [
+            s.name || "Новая подписка",
+            s.inline ? "Список вручную" : "https://•••",
+            <InlineStatus tone={s.enabled ? "green" : "neutral"} text={s.enabled ? "Включена" : "Выключена"} />,
+            <div className="proxy-actions">
+              <Button aria-label={`Изменить подписку ${s.name || index + 1}`} disabled={readonly}
+                onClick={() => openSubscription(index)}>Изменить</Button>
+              {!readonly && <DeleteButton label={`Удалить подписку ${s.name || index + 1}`}
+                onClick={() => { deleteSubscription(index); if (activeEditor?.kind === "subscription" && activeEditor.index === index) closeEditor(); }} />}
+            </div>,
+          ])}
+          empty={<EmptyState title="Нет подписок">Добавьте подписку по URL или список вручную.</EmptyState>} /></div>
+        {!readonly && <FormActions>
+          <Button onClick={() => openSubscription(current.subscriptions.length)}>Добавить подписку</Button>
+        </FormActions>}
+      </Card>
 
-          {!valid && (
-            <p role="status">
-              Проверьте обязательные поля, https-URL, loopback-адрес
-              admin_listen и уникальность тегов и имён.
-            </p>
-          )}
-          <EditorFooter
-            saving={editor.saving}
-            valid={valid}
-            cancel={editor.cancel}
-            save={() => void save()}
-          />
-        </>
+      {activeEditor?.kind === "outbound" && outboundDraft && (() => {
+        const index = activeEditor.index;
+        const o = outboundDraft;
+        const otherTags = [
+          ...current.outbounds.filter((_, i) => i !== index).map((row) => row.tag),
+          ...current.groups.map((g) => g.tag),
+        ];
+        const draftValid = outboundValid(o) && nameValid(o.tag) && !otherTags.includes(o.tag);
+        const update = (v: Partial<ProxyOutbound>) => setOutboundDraft((d) => d ? { ...d, ...v } : d);
+        return (
+          <Dialog open onClose={closeEditor} fullWidth maxWidth="md" id={`outbound-editor-${index}`} aria-labelledby="outbound-editor-title">
+            <DialogTitle id="outbound-editor-title" sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 1 }}>
+              <span>Прокси-выход: {o.tag || "Новый выход"}</span>
+              {index < current.outbounds.length && <Button onClick={duplicateOutbound}>Дублировать</Button>}
+            </DialogTitle>
+            <DialogContent>
+              <FormGrid>
+                <Field label="Тег выхода" value={o.tag} valid={nameValid(o.tag) && o.tag !== RESERVED_TAG}
+                  hint={o.tag === RESERVED_TAG ? "Тег «direct» занят генератором" : undefined}
+                  onChange={(tag) => update({ tag })} />
+                <SelectField label="Тип" value={o.type} options={OUTBOUND_TYPES} optionLabels={OUTBOUND_TYPE_LABELS}
+                  onChange={(type) => update(localCleared(type))} />
+                {!LOCAL_TYPES.includes(o.type) && <>
+                  <Field label="Сервер" value={o.server ?? ""} valid={!!o.server?.trim() && hostValid(o.server)}
+                    placeholder="example.com" onChange={(server) => update({ server })} />
+                  <Field label="Порт" type="number" value={o.port ?? ""} valid={portValid(o.port ?? 0)}
+                    onChange={(v) => update({ port: v === "" ? null : Number(v) })} />
+                  <OutboundProtocolFields outbound={o} update={update} redactIncoming={incomingSecrets.includes(o.tag)} />
+                </>}
+              </FormGrid>
+              {!LOCAL_TYPES.includes(o.type) && <ExpertDisclosure title="Дополнительно">
+                <FormGrid>
+                  <OutboundExtraFields outbound={o} update={update} />
+                </FormGrid>
+              </ExpertDisclosure>}
+              <EditorFooter saving={editor.saving} valid={draftValid} cancel={closeEditor} save={commitOutbound} saveLabel="Готово" />
+            </DialogContent>
+          </Dialog>
+        );
+      })()}
+
+      {activeEditor?.kind === "group" && groupDraft && (() => {
+        const index = activeEditor.index;
+        const g = groupDraft;
+        const otherTags = [
+          ...current.outbounds.map((o) => o.tag),
+          ...current.groups.filter((_, i) => i !== index).map((row) => row.tag),
+        ];
+        const draftValid = nameValid(g.tag) && g.tag !== RESERVED_TAG && !otherTags.includes(g.tag) &&
+          groupValid(g, [...otherTags, g.tag], memberChoices);
+        const update = (v: Partial<ProxyGroup>) => setGroupDraft((d) => d ? { ...d, ...v } : d);
+        const composite = compositeMode(g);
+        const exits = g.exits ?? [];
+        const refs = otherTags;
+        const hasWan = exits.flatMap((exit) => exit.kind === "interface" &&
+          configuration.interfaces.some((iface) => iface.name === exit.interface && iface.zone === "wan")
+          ? [exit.interface ?? ""] : []);
+        const hasDirect = exits.some((exit) => exit.kind === "outbound" &&
+          current.outbounds.some((o) => o.tag === exit.tag && o.type === "direct"));
+        return (
+          <Dialog open onClose={closeEditor} fullWidth maxWidth="md" aria-labelledby="group-editor-title">
+            <DialogTitle id="group-editor-title">Группа выходов: {g.tag || "Новая группа"}</DialogTitle>
+            <DialogContent>
+              <FormGrid>
+                <Field label="Тег группы" value={g.tag} valid={nameValid(g.tag) && g.tag !== RESERVED_TAG}
+                  onChange={(tag) => update({ tag })} />
+                <Select label="Тип группы" value={g.type} options={[
+                  { value: "selector", label: "Селектор — ручной выбор", disabled: composite },
+                  { value: "urltest", label: "URL-test — по скорости" },
+                ]} onChange={(type) => update({ type: type as ProxyGroup["type"] })} />
+                {g.type === "urltest" && <Select label="Состав группы" value={composite ? "exits" : "outbounds"}
+                  options={[
+                    { value: "outbounds", label: "Прокси-выходы по тегам", disabled: exits.some((exit) => exit.kind !== "outbound") },
+                    { value: "exits", label: "Туннели, интерфейсы и прокси", disabled: g.outbounds.some((tag) => !current.outbounds.some((o) => o.tag === tag)) },
+                  ]}
+                  onChange={(mode) => update(mode === "exits"
+                    ? { exits: g.outbounds.map((tag) => ({ kind: "outbound", tag })), outbounds: [] }
+                    : { exits: undefined, outbounds: exits.flatMap((exit) => exit.kind === "outbound" ? [exit.tag] : []) })} />}
+              </FormGrid>
+              <Typography variant="h2">Участники</Typography>
+              {composite ? <FormWide>
+                <CompositeMembers exits={exits} choices={memberChoices} update={(members) => update({ exits: members, outbounds: [] })} />
+              </FormWide> : <FormWide>
+                {refs.length ? (
+                  refs.map((t) => (
+                    <FormControlLabel key={t} label={t} control={
+                      <Checkbox checked={g.outbounds.includes(t)}
+                        onChange={(_, checked) => update({
+                          outbounds: checked ? [...g.outbounds, t] : g.outbounds.filter((x) => x !== t),
+                        })} />
+                    } />
+                  ))
+                ) : (
+                  <EmptyState title="Нет выходов для выбора">Сначала добавьте прокси-выход.</EmptyState>
+                )}
+                {g.outbounds.filter((tag) => !allTags.includes(tag)).map((tag) => (
+                  <Typography key={tag} variant="body2" color="error.main">Ссылка сломана: {tag}</Typography>
+                ))}
+              </FormWide>}
+              {hasWan.length > 0 && <InfoNote severity="warning">{`Есть выход через WAN (${hasWan.join(", ")}): часть трафика может идти напрямую, мимо VPN.`}</InfoNote>}
+              {hasDirect && <InfoNote severity="warning">Есть прямой прокси-выход: часть трафика может идти напрямую, мимо VPN.</InfoNote>}
+              {g.type === "urltest" && <ExpertDisclosure title="Проверка URL-test">
+                <FormGrid>
+                  <Field label="URL проверки" value={g.url ?? ""} valid={!g.url || httpsValid(g.url)}
+                    placeholder="https://www.gstatic.com/generate_204" onChange={(v) => update({ url: v || null })} />
+                  <Field label="Интервал проверки, минут" type="number" value={g.interval_minutes ?? ""}
+                    valid={optionalRange(g.interval_minutes, 1, 1440)}
+                    onChange={(v) => update({ interval_minutes: v === "" ? null : Number(v) })} />
+                  <Field label="Допуск, мс" type="number" value={g.tolerance_ms ?? ""}
+                    valid={optionalRange(g.tolerance_ms, 0, 5000)} hint="Пусто — по умолчанию"
+                    onChange={(v) => update({ tolerance_ms: v === "" ? null : Number(v) })} />
+                </FormGrid>
+              </ExpertDisclosure>}
+              <EditorFooter saving={editor.saving} valid={draftValid} cancel={closeEditor} save={commitGroup} saveLabel="Готово" />
+            </DialogContent>
+          </Dialog>
+        );
+      })()}
+
+      {activeEditor?.kind === "subscription" && subscriptionDraft && (() => {
+        const index = activeEditor.index;
+        const s = subscriptionDraft;
+        const otherNames = current.subscriptions.filter((_, i) => i !== index).map((row) => row.name);
+        const draftValid = subscriptionValid(s) && !otherNames.includes(s.name);
+        const update = (v: Partial<ProxySubscription>) => setSubscriptionDraft((d) => d ? { ...d, ...v } : d);
+        return (
+          <Dialog open onClose={closeEditor} fullWidth maxWidth="md" aria-labelledby="subscription-editor-title">
+            <DialogTitle id="subscription-editor-title">Подписка: {s.name || "Новая подписка"}</DialogTitle>
+            <DialogContent>
+              <FormGrid>
+                <Field label="Имя подписки" value={s.name} valid={nameValid(s.name)} onChange={(name) => update({ name })} />
+                <SelectField label="Формат" value={s.format} options={SUBSCRIPTION_FORMATS} optionLabels={SUBSCRIPTION_FORMAT_LABELS}
+                  onChange={(format) => update({ format })} />
+                <Field label="Интервал обновления, часов" type="number" value={s.interval_hours}
+                  valid={Number.isInteger(s.interval_hours) && s.interval_hours >= 1 && s.interval_hours <= 168}
+                  onChange={(v) => update({ interval_hours: Number(v) })} />
+                <Toggle label="Включена" value={s.enabled} onChange={(enabled) => update({ enabled })} />
+                <Toggle label="Ввести список вручную" value={s.inline ?? false}
+                  onChange={(inline) => update({ inline, inline_content: inline ? (s.inline_content ?? "") : null })} />
+                {s.inline ? (
+                  <FormWide>
+                    <Field label="Содержимое списка" multiline
+                      value={editedInline.includes(index) ? (s.inline_content ?? "") : ""}
+                      hint={!editedInline.includes(index) && s.inline_content ? "Сохранённый список скрыт; ввод заменит его" : undefined}
+                      valid={!!s.inline_content?.trim()}
+                      onChange={(inline_content) => {
+                        setEditedInline((indices) => indices.includes(index) ? indices : [...indices, index]);
+                        update({ inline_content });
+                      }} />
+                  </FormWide>
+                ) : s.url && !editedUrls.includes(index) ? (
+                  <FormWide>
+                    <Typography variant="body2" color="text.secondary">
+                      URL подписки: https://••• — сохранён и скрыт. Новый URL заменит его.
+                    </Typography>
+                    <Button onClick={() => { setEditedUrls((indices) => [...indices, index]); update({ url: "" }); }}>Заменить URL</Button>
+                  </FormWide>
+                ) : (
+                  <FormWide>
+                    <Field label="URL подписки" value={s.url && editedUrls.includes(index) ? s.url : ""}
+                      valid={httpsValid(s.url)} hint="Только https://"
+                      onChange={(url) => { setEditedUrls((indices) => indices.includes(index) ? indices : [...indices, index]); update({ url }); }} />
+                  </FormWide>
+                )}
+              </FormGrid>
+              <ExpertDisclosure title="Проверка и фильтры">
+                <FormGrid>
+                  <Select label="Режим выбора" value={s.mode ?? "selector"}
+                    options={[
+                      { value: "selector", label: "Ручной выбор" },
+                      { value: "urltest", label: "Автовыбор по скорости" },
+                    ]}
+                    onChange={(mode) => update({ mode: mode as ProxySubscription["mode"] })} />
+                  {s.mode === "urltest" && <>
+                    <Field label="URL проверки скорости" value={s.url_test ?? ""}
+                      placeholder="https://www.gstatic.com/generate_204" valid={!s.url_test || httpsValid(s.url_test)}
+                      onChange={(v) => update({ url_test: v || null })} />
+                    <Field label="Интервал проверки, минут" type="number" value={s.test_interval_minutes ?? ""}
+                      valid={optionalRange(s.test_interval_minutes, 1, 1440)}
+                      onChange={(v) => update({ test_interval_minutes: v === "" ? null : Number(v) })} />
+                    <Field label="Допуск проверки, мс" type="number" value={s.test_tolerance_ms ?? ""}
+                      valid={optionalRange(s.test_tolerance_ms, 0, 5000)}
+                      onChange={(v) => update({ test_tolerance_ms: v === "" ? null : Number(v) })} />
+                  </>}
+                  <FormWide>
+                    <Field label="Заголовки (Name: value, по одному на строку)" multiline
+                      value={editedHeaders.includes(index) ? (s.headers ?? []).join("\n") : ""}
+                      hint={!editedHeaders.includes(index) && s.headers?.length ? "Сохранённые заголовки скрыты; ввод заменит их" : "Name: value, по одному на строку"}
+                      valid={(s.headers ?? []).every((header) => !header.trim() || headerValid(header.trim()))}
+                      onChange={(v) => {
+                        setEditedHeaders((indices) => indices.includes(index) ? indices : [...indices, index]);
+                        update({ headers: lines(v) });
+                      }} />
+                  </FormWide>
+                  <Field label="Включить по regex" value={s.filter_include ?? ""} valid={regexValid(s.filter_include)}
+                    onChange={(v) => update({ filter_include: v || null })} />
+                  <Field label="Исключить по regex" value={s.filter_exclude ?? ""} valid={regexValid(s.filter_exclude)}
+                    onChange={(v) => update({ filter_exclude: v || null })} />
+                  <Field label="Активный участник" value={s.active_member ?? ""}
+                    onChange={(v) => update({ active_member: v || null })} />
+                  <FormWide>
+                    <Field label="Исключённые участники (по одному на строку)" multiline
+                      value={(s.excluded_members ?? []).join("\n")}
+                      onChange={(v) => update({ excluded_members: lines(v) })} />
+                  </FormWide>
+                </FormGrid>
+              </ExpertDisclosure>
+              <ExpertDisclosure title="Серверы из подписки">
+                <SubscriptionCard subscription={s} editable onChange={update}
+                  onProposal={(outbounds, groups) => {
+                    if (!outbounds.length || !groups.some((g) => g.tag === s.name && g.outbounds.length)) {
+                      editor.setError(new Error("Нет доступных серверов: предложение не содержит группу выхода."));
+                      return;
+                    }
+                    const replacing = new Set(outbounds.map((o) => o.tag));
+                    setIncomingSecrets((tags) => [...tags, ...replacing]);
+                    setSubscriptionDraft((d) => d ? { ...d, enabled: true } : d);
+                    patch({
+                      enabled: true,
+                      subscriptions: current.subscriptions.map((row, i) => i === index ? { ...row, enabled: true } : row),
+                      outbounds: [...current.outbounds.filter((o) => !replacing.has(o.tag)), ...outbounds],
+                      groups: [...current.groups.filter((g) => !groups.some((incoming) => incoming.tag === g.tag)), ...groups],
+                    });
+                  }} />
+              </ExpertDisclosure>
+              <EditorFooter saving={editor.saving} valid={draftValid} cancel={closeEditor} save={commitSubscription} saveLabel="Готово" />
+            </DialogContent>
+          </Dialog>
+        );
+      })()}
+
+      <Dialog open={importOpen} onClose={() => setImportOpen(false)} fullWidth maxWidth="sm" aria-labelledby="proxy-import-title">
+        <DialogTitle id="proxy-import-title">Импорт ссылок</DialogTitle>
+        <DialogContent>
+          <FormGrid>
+            <FormWide>
+              <Field label="Ссылки для импорта (по одной в строке)" multiline value={importText} onChange={setImportText} />
+            </FormWide>
+            <FormWide>
+              <ErrorNotice error={importError} />
+              {importCount > 0 && <InlineStatus tone="green" text={`Импортировано выходов: ${importCount}`} />}
+            </FormWide>
+          </FormGrid>
+          <EditorFooter saving={false} valid={!!importText.trim()} cancel={() => setImportOpen(false)}
+            save={importLinks} saveLabel="Импортировать" />
+        </DialogContent>
+      </Dialog>
+
+      {editor.isEdit && !readonly && (
+        <EditorFooter saving={editor.saving} valid={valid} cancel={editor.cancel} save={() => void save()} />
       )}
     </>
   );

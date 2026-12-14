@@ -42,7 +42,7 @@ async function mount(page: React.ReactNode, config = configuration(), telemetry:
   vi.stubGlobal("fetch", fetch);
   render(<MemoryRouter><RouterProvider>{page}</RouterProvider></MemoryRouter>);
   await waitFor(() => expect(screen.getByRole("button", { name: page && (page as { type: unknown }).type === Tunnels
-    ? "+ Добавить туннель" : "Редактировать" })).toBeEnabled());
+    ? "+ Добавить туннель" : "Добавить выход" })).toBeEnabled());
   return fetch;
 }
 const writes = (fetch: ReturnType<typeof vi.fn>) => fetch.mock.calls.filter(([path]) => path === "/api/draft");
@@ -51,9 +51,12 @@ const composite: ProxyGroup = { tag: "mixed", type: "urltest", outbounds: [],
   exits: [{ kind: "tunnel", name: "remote" }, { kind: "interface", interface: "eth0" }, { kind: "outbound", tag: "proxy" }],
   url: "https://probe.example/check", interval_minutes: 3, tolerance_ms: 25 };
 async function editGroup() {
-  await userEvent.click(screen.getByRole("button", { name: "Редактировать" }));
-  await userEvent.click(screen.getByRole("button", { name: "Изменить" }));
+  await userEvent.click(screen.getByRole("button", { name: /Изменить группу/ }));
   return screen.getByRole("dialog", { name: /Группа выходов:/ });
+}
+async function completeAndSave() {
+  await userEvent.click(screen.getByRole("button", { name: "Готово" }));
+  await userEvent.click(screen.getByRole("button", { name: "Сохранить" }));
 }
 
 it("shows interface descriptions on composite exits without renaming the tunnel", async () => {
@@ -68,29 +71,27 @@ it("shows interface descriptions on composite exits without renaming the tunnel"
 
 it("creates ordered mixed exits with exact payload, no server devices, duplicates or implicit WAN", async () => {
   const fetch = await mount(<ProxiesEditor />);
-  await userEvent.click(screen.getByRole("button", { name: "Редактировать" }));
-  await userEvent.click(screen.getByRole("button", { name: "+ Добавить группу" }));
+  await userEvent.click(screen.getByRole("button", { name: "Добавить группу" }));
   const dialog = screen.getByRole("dialog", { name: /Группа выходов:/ });
   fireEvent.change(within(dialog).getByLabelText("Тег группы"), { target: { value: "mixed" } });
   await userEvent.selectOptions(within(dialog).getByLabelText("Тип группы"), "urltest");
   await userEvent.selectOptions(within(dialog).getByLabelText("Состав группы"), "exits");
-  expect(within(dialog).getByRole("button", { name: "Сохранить" })).toBeDisabled();
+  expect(within(dialog).getByRole("button", { name: "Готово" })).toBeDisabled();
   const picker = within(dialog).getByLabelText("Добавить участника");
   expect(within(picker).getAllByRole("option").map((o) => o.textContent)).toEqual([
     "Выберите выход", "через туннель remote", "через интерфейс eth0", "через прокси-выход proxy",
   ]);
   await userEvent.selectOptions(picker, "через туннель remote");
   expect(within(picker).getByRole("option", { name: "через туннель remote" })).toBeDisabled();
-  expect(within(dialog).queryByText(/Включён WAN:/)).not.toBeInTheDocument();
-  expect(within(dialog).getByText(/WAN не добавляется автоматически/)).toBeVisible();
+  expect(within(dialog).queryByText(/Есть выход через WAN/)).not.toBeInTheDocument();
   await userEvent.selectOptions(picker, "через интерфейс eth0");
-  expect(within(dialog).getByText(/Включён WAN:/)).toBeVisible();
+  expect(within(dialog).getByText(/Есть выход через WAN/)).toBeVisible();
   await userEvent.selectOptions(picker, "через прокси-выход proxy");
   await userEvent.click(within(dialog).getByRole("button", { name: "Вверх: через прокси-выход proxy" }));
   expect(within(dialog).getByRole("button", { name: "Вверх: через туннель remote" })).toBeDisabled();
   expect(within(dialog).getByRole("button", { name: "Вниз: через интерфейс eth0" })).toBeDisabled();
-  expect(within(dialog).getByText(/а не по фиксированному приоритету списка/)).toBeVisible();
-  await userEvent.click(within(dialog).getByRole("button", { name: "Сохранить" }));
+  await userEvent.click(within(dialog).getByRole("button", { name: "Готово" }));
+  await userEvent.click(screen.getByRole("button", { name: "Сохранить" }));
   await waitFor(() => expect(writes(fetch)).toHaveLength(1));
   expect(saved(fetch).proxies.groups[0]).toEqual({ tag: "mixed", type: "urltest", outbounds: [],
     exits: [{ kind: "tunnel", name: "remote" }, { kind: "outbound", tag: "proxy" }, { kind: "interface", interface: "eth0" }],
@@ -103,12 +104,12 @@ it("edits existing composite order/removal while preserving probe settings and b
   const fetch = await mount(<ProxiesEditor />, configuration([composite]));
   expect(screen.getByText(/через туннель remote, через интерфейс eth0, через прокси-выход proxy/)).toBeVisible();
   const dialog = await editGroup();
-  expect(within(within(dialog).getByLabelText("Тип группы")).getByRole("option", { name: "selector" })).toBeDisabled();
-  expect(within(within(dialog).getByLabelText("Состав группы")).getByRole("option", { name: /прежний формат/ })).toBeDisabled();
+  expect(within(within(dialog).getByLabelText("Тип группы")).getByRole("option", { name: /Селектор/ })).toBeDisabled();
+  expect(within(within(dialog).getByLabelText("Состав группы")).getByRole("option", { name: /Прокси-выходы по тегам/ })).toBeDisabled();
   await userEvent.click(within(dialog).getByRole("button", { name: "Удалить участника: через интерфейс eth0" }));
   await userEvent.click(within(dialog).getByRole("button", { name: "Вниз: через туннель remote" }));
-  expect(within(dialog).queryByText(/Включён WAN:/)).not.toBeInTheDocument();
-  await userEvent.click(within(dialog).getByRole("button", { name: "Сохранить" }));
+  expect(within(dialog).queryByText(/Есть выход через WAN/)).not.toBeInTheDocument();
+  await completeAndSave();
   await waitFor(() => expect(writes(fetch)).toHaveLength(1));
   expect(saved(fetch).proxies.groups).toEqual([{ ...composite,
     exits: [{ kind: "outbound", tag: "proxy" }, { kind: "tunnel", name: "remote" }] }]);
@@ -120,7 +121,7 @@ it.each(["selector", "urltest"] as const)("keeps legacy %s groups unchanged when
   const dialog = await editGroup();
   expect(within(dialog).getByRole("checkbox", { name: "proxy" })).toBeChecked();
   expect(within(dialog).queryByLabelText("Добавить участника")).not.toBeInTheDocument();
-  await userEvent.click(within(dialog).getByRole("button", { name: "Сохранить" }));
+  await completeAndSave();
   await waitFor(() => expect(writes(fetch)).toHaveLength(1));
   expect(saved(fetch).proxies.groups).toEqual([legacy]);
 });
@@ -130,7 +131,7 @@ it("explicit legacy conversion retains proxy members and clears the other repres
   const fetch = await mount(<ProxiesEditor />, configuration([legacy]));
   const dialog = await editGroup();
   await userEvent.selectOptions(within(dialog).getByLabelText("Состав группы"), "exits");
-  await userEvent.click(within(dialog).getByRole("button", { name: "Сохранить" }));
+  await completeAndSave();
   await waitFor(() => expect(writes(fetch)).toHaveLength(1));
   expect(saved(fetch).proxies.groups).toEqual([{ ...legacy, outbounds: [], exits: [{ kind: "outbound", tag: "proxy" }] }]);
 });
@@ -143,7 +144,7 @@ it.each([
 ])("blocks invalid composite members without silently changing the document: %j", async (group) => {
   const fetch = await mount(<ProxiesEditor />, configuration([group]));
   const dialog = await editGroup();
-  expect(within(dialog).getByRole("button", { name: "Сохранить" })).toBeDisabled();
+  expect(within(dialog).getByRole("button", { name: "Готово" })).toBeDisabled();
   expect(writes(fetch)).toHaveLength(0);
 });
 
@@ -226,7 +227,7 @@ it("shows live URL-test status per channel separately from handshake and draft",
   expect(screen.getByText("routing-tunnel:remote: URL доступен (48 мс)")).toBeVisible();
   expect(screen.getByText("exit_eth0: URL недоступен")).toBeVisible();
   expect(screen.getByText("proxy: нет свежей проверки")).toBeVisible();
-  expect(screen.getByText(/от работающего sing-box, не от сохранённых настроек/)).toBeVisible();
+  expect(screen.getByText("Работающий движок")).toBeVisible();
   expect(fetch).toHaveBeenCalledWith("/api/runtime/proxies", expect.objectContaining({ credentials: "include" }));
 });
 

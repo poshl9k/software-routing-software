@@ -443,6 +443,17 @@ pre {
   margin-left: 0;
 }
 
+/* Proxy-exit tables keep tags and addresses whole; on narrow windows they
+   scroll horizontally instead of breaking words into letters. */
+.proxy-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; white-space: nowrap; }
+.proxy-table .MuiTableCell-root {
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+.proxy-table table {
+  min-width: 560px;
+}
+
 /* Wide multi-column tables (firewall rules) scroll horizontally instead of
    squeezing cells until words break per character on narrow windows. */
 .table-wide table {

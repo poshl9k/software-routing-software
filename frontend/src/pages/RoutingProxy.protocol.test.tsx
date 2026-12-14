@@ -35,15 +35,16 @@ function setup(proxies: ProxySettings, preview?: unknown) {
 async function editProxies(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByRole("tab", { name: "Прокси-выходы" });
   await user.click(screen.getByRole("tab", { name: "Прокси-выходы" }));
-  await user.click(screen.getByRole("button", { name: "Редактировать" }));
 }
 
-// Outbound/subscription fields now live inside modal dialogs: open the matching
-// dialog first, and close it before reaching page-level controls.
+// Outbound/subscription fields live inside modal dialogs: "Готово" commits the
+// dialog into the working copy, then the page footer saves the draft.
 const openOutbound = (user: ReturnType<typeof userEvent.setup>, tag: string) =>
   user.click(screen.getByRole("button", { name: `Изменить выход ${tag}` }));
-const closeDialog = (user: ReturnType<typeof userEvent.setup>) =>
-  user.click(screen.getByRole("button", { name: "Отмена" }));
+const doneDialog = (user: ReturnType<typeof userEvent.setup>) =>
+  user.click(screen.getByRole("button", { name: "Готово" }));
+const saveDraft = (user: ReturnType<typeof userEvent.setup>) =>
+  user.click(screen.getByRole("button", { name: "Сохранить" }));
 
 function sentProxies(fetch: ReturnType<typeof setup>): ProxySettings {
   const call = fetch.mock.calls.find(([path, init]) =>
@@ -68,10 +69,12 @@ it("saves edited VLESS transport, TLS and Reality fields in the draft payload", 
   fireEvent.change(screen.getByDisplayValue("/old"), { target: { value: "/edge" } });
   fireEvent.change(screen.getByDisplayValue("front.example.org"),
     { target: { value: "sni.example.org" } });
+  await user.click(screen.getByRole("button", { name: "Дополнительно" }));
   fireEvent.change(screen.getByDisplayValue("public-key"),
     { target: { value: "next-public-key" } });
   fireEvent.change(screen.getByDisplayValue("a1b2"), { target: { value: "c3d4" } });
-  await user.click(screen.getByRole("button", { name: "Сохранить" }));
+  await doneDialog(user);
+  await saveDraft(user);
   await waitFor(() => expect(sentProxies(fetch).outbounds).toHaveLength(1));
   expect(sentProxies(fetch).outbounds[0]).toMatchObject({
     type: "vless", transport: { type: "ws", path: "/edge" }, tls: true,
@@ -95,7 +98,8 @@ it("shows VMess transport controls and saves VMess-only fields", async () => {
   fireEvent.change(screen.getByLabelText("Service name gRPC"),
     { target: { value: "next-service" } });
   fireEvent.change(screen.getByLabelText("Alter ID"), { target: { value: "2" } });
-  await user.click(screen.getByRole("button", { name: "Сохранить" }));
+  await doneDialog(user);
+  await saveDraft(user);
   await waitFor(() => expect(sentProxies(fetch).outbounds).toHaveLength(1));
   expect(sentProxies(fetch).outbounds[0]).toMatchObject({
     type: "vmess", transport: { type: "grpc", service_name: "next-service" },
@@ -110,7 +114,8 @@ it("keeps a materialized subscription outbound editable and saves its protocol d
   await openOutbound(user, "sub_node");
   expect(screen.getByDisplayValue("/old")).toBeVisible();
   fireEvent.change(screen.getByDisplayValue("/old"), { target: { value: "/new" } });
-  await user.click(screen.getByRole("button", { name: "Сохранить" }));
+  await doneDialog(user);
+  await saveDraft(user);
   await waitFor(() => expect(sentProxies(fetch).outbounds).toHaveLength(1));
   expect(sentProxies(fetch).outbounds[0]).toMatchObject({
     tag: "sub_node", type: "vless", tls: true,
@@ -135,7 +140,8 @@ for (const [type, label] of [
     await openOutbound(user, `${type}_node`);
     expect(screen.getByLabelText(label)).toBeVisible();
     expect(screen.queryByDisplayValue("private-stored-secret")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Сохранить" }));
+    await doneDialog(user);
+    await saveDraft(user);
     await waitFor(() => expect(sentProxies(fetch).outbounds[0].type).toBe(type));
     expect(sentProxies(fetch).outbounds[0]).toMatchObject({ tag: `${type}_node`, type,
       ...(type === "shadowsocks" ? { method: "aes-128-gcm" } : {}),
@@ -162,18 +168,20 @@ it("materializes a preview proposal for editing without exposing its secret", as
   );
   const user = userEvent.setup();
   await editProxies(user);
-  await user.click(screen.getByRole("button", { name: "Изменить" }));
+  await user.click(screen.getByRole("button", { name: "Изменить подписку sub1" }));
+  await user.click(screen.getByRole("button", { name: "Серверы из подписки" }));
   await user.click(screen.getByRole("button", { name: "Просмотр" }));
   await screen.findAllByText("Узел Европа");
   await user.click(screen.getByRole("button", { name: "Добавить выбранное" }));
   expect(screen.getByText(/Строка 2: Неподдерживаемый протокол/)).toBeVisible();
-  await closeDialog(user);
+  await doneDialog(user);
   await openOutbound(user, "sub_node");
   expect(screen.getByDisplayValue("sub_node")).toBeVisible();
   expect(screen.queryByText("uuid-private")).not.toBeInTheDocument();
   expect(screen.queryByDisplayValue("uuid-private")).not.toBeInTheDocument();
   fireEvent.change(screen.getByDisplayValue("/old"), { target: { value: "/proposal" } });
-  await user.click(screen.getByRole("button", { name: "Сохранить" }));
+  await doneDialog(user);
+  await saveDraft(user);
   await waitFor(() => expect(sentProxies(fetch).outbounds).toHaveLength(1));
   expect(sentProxies(fetch)).toMatchObject({ enabled: true,
     outbounds: [{ tag: "sub_node", transport: { type: "ws", path: "/proposal" },

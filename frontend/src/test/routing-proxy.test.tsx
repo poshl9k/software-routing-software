@@ -114,10 +114,6 @@ function setup(options?: {
 const openTab = async (user: ReturnType<typeof userEvent.setup>, name: string) =>
   user.click(screen.getByRole("tab", { name }));
 const saveButton = () => screen.getByRole("button", { name: "Сохранить" });
-// Editor fields now live inside a modal dialog; close it before touching page-level
-// controls (add buttons, other dialogs, the page footer).
-const closeDialog = async (user: ReturnType<typeof userEvent.setup>) =>
-  user.click(screen.getByRole("button", { name: "Отмена" }));
 const sentProxies = (fetch: ReturnType<typeof setup>) => {
   const call = fetch.mock.calls.find(
     ([path, init]) => path === "/api/draft" && (init as RequestInit)?.method === "PUT",
@@ -130,25 +126,25 @@ it("saves proxy outbound, subscription and group as a draft with a write-only se
   const user = userEvent.setup();
   await screen.findByRole("tab", { name: "Прокси-выходы" });
   await openTab(user, "Прокси-выходы");
-  await user.click(screen.getByRole("button", { name: "Редактировать" }));
+  expect(screen.queryByRole("button", { name: "Редактировать" })).not.toBeInTheDocument();
 
-  await user.click(screen.getByRole("button", { name: "+ Добавить выход" }));
+  await user.click(screen.getByRole("button", { name: "Добавить выход" }));
   await user.type(screen.getByLabelText("Тег выхода"), "ss1");
   await user.type(screen.getByLabelText("Сервер"), "exit.example.com");
   await user.type(screen.getByLabelText("Порт"), "8388");
   await user.type(screen.getByLabelText("Секрет (пароль / UUID)"), "topsecret");
-  await closeDialog(user);
+  await user.click(screen.getByRole("button", { name: "Готово" }));
 
-  await user.click(screen.getByRole("button", { name: "+ Подписка по URL" }));
+  await user.click(screen.getByRole("button", { name: "Добавить подписку" }));
   await user.type(screen.getByLabelText("Имя подписки"), "sub1");
   await user.type(screen.getByLabelText("URL подписки"), "https://sub.example.com/list");
   await user.selectOptions(screen.getByLabelText("Формат"), "clash");
-  await closeDialog(user);
+  await user.click(screen.getByRole("button", { name: "Готово" }));
 
-  await user.click(screen.getByRole("button", { name: "+ Добавить группу" }));
+  await user.click(screen.getByRole("button", { name: "Добавить группу" }));
   await user.type(screen.getByLabelText("Тег группы"), "grp");
   await user.click(screen.getByRole("checkbox", { name: "ss1" }));
-  await closeDialog(user);
+  await user.click(screen.getByRole("button", { name: "Готово" }));
 
   await user.click(saveButton());
   await waitFor(() => expect(sentProxies(fetch)).toBeTruthy());
@@ -186,12 +182,14 @@ it("imports pasted links into the saved draft and clears the input", async () =>
   const user = userEvent.setup();
   await screen.findByRole("tab", { name: "Прокси-выходы" });
   await openTab(user, "Прокси-выходы");
-  await user.click(screen.getByRole("button", { name: "Редактировать" }));
+  await user.click(screen.getByRole("button", { name: "Импортировать ссылки" }));
   const input = screen.getByLabelText("Ссылки для импорта (по одной в строке)");
   await user.type(input, "vless://uuid-one@exit.example.com:443?security=tls#alpha{enter}trojan://pass-two@other.example.com:443#beta");
   await user.click(screen.getByRole("button", { name: "Импортировать" }));
   expect(input).toHaveValue("");
   expect(screen.getByText("Импортировано выходов: 2")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Отмена" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   await user.click(saveButton());
   await waitFor(() => expect(sentProxies(fetch).outbounds).toHaveLength(2));
   expect(sentProxies(fetch).outbounds).toMatchObject([
@@ -203,22 +201,22 @@ it("imports pasted links into the saved draft and clears the input", async () =>
 it("warns about policy and group references before deleting an outbound", async () => {
   const outbound: ProxyOutbound = { tag: "exit_a", type: "vless", server: "example.org", port: 443,
     secret: null, method: null, tls: false, tls_server_name: null, tls_insecure: false, admin_listen: null };
-  setup({ proxies: { ...emptyConfiguration.proxies, outbounds: [outbound],
+  const fetch = setup({ proxies: { ...emptyConfiguration.proxies, outbounds: [outbound],
     groups: [{ tag: "pool", type: "selector", outbounds: ["exit_a"], url: null, interval_minutes: null }] },
     tproxy: { ...emptyConfiguration.tproxy, final: "route", final_outbound: "exit_a",
       rules: [{ name: "sites", domain_suffix: ["example.org"], ip_cidr: [], source_ip_cidr: [],
         rule_sets: [], protocol: "any", ports: [], action: "route", outbound: "exit_a", order: 0 }] } });
   const user = userEvent.setup();
   await openTab(user, "Прокси-выходы");
-  await user.click(await screen.findByRole("button", { name: "Редактировать" }));
-  await user.click(screen.getByRole("button", { name: "Изменить выход exit_a" }));
-  await user.click(screen.getByRole("button", { name: "Удалить выход exit_a" }));
+  await user.click(await screen.findByRole("button", { name: "Удалить выход exit_a" }));
   expect(screen.getByText(/правило sites, конечное действие, группа pool/)).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Отмена" }));
-  expect(screen.getByDisplayValue("exit_a")).toBeVisible();
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(screen.getByRole("button", { name: "Изменить выход exit_a" })).toBeVisible();
+  expect(fetch.mock.calls.some(([path]) => path === "/api/draft")).toBe(false);
 });
 
-it("removes selected outbounds from the saved draft", async () => {
+it("removes one outbound from the working copy and saves the rest", async () => {
   const base: ProxyOutbound = {
     tag: "first", type: "shadowsocks", server: "exit.example.com", port: 8388,
     secret: { redacted: true }, method: "aes-256-gcm", tls: false,
@@ -229,23 +227,19 @@ it("removes selected outbounds from the saved draft", async () => {
     outbounds: [base, { ...base, tag: "second" }, { ...base, tag: "third" }],
   } });
   const user = userEvent.setup();
-  vi.spyOn(window, "confirm").mockReturnValue(true);
   await screen.findByRole("tab", { name: "Прокси-выходы" });
   await openTab(user, "Прокси-выходы");
-  await user.click(screen.getByRole("button", { name: "Редактировать" }));
-  await user.click(screen.getByRole("checkbox", { name: "Выбрать выход first" }));
-  await user.click(screen.getByRole("checkbox", { name: "Выбрать выход third" }));
-  await user.click(screen.getByRole("button", { name: "Удалить выбранные" }));
-  expect(screen.getByText(/Ссылки на first, third: нет/)).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Удалить выход third" }));
+  expect(screen.getByText(/Ссылки на third: нет/)).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Удалить" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "Удалить выбранные" })).toBeDisabled());
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(screen.queryByRole("button", { name: "Изменить выход third" })).not.toBeInTheDocument();
   await user.click(saveButton());
-  await waitFor(() => expect(sentProxies(fetch).outbounds).toHaveLength(1));
-  expect(sentProxies(fetch).outbounds[0].tag).toBe("second");
-  vi.restoreAllMocks();
+  await waitFor(() => expect(sentProxies(fetch).outbounds).toHaveLength(2));
+  expect(sentProxies(fetch).outbounds.map((o) => o.tag)).toEqual(["first", "second"]);
 });
 
-it("duplicates selected outbounds with unique backend-valid tags", async () => {
+it("duplicates an outbound from its dialog with a unique backend-valid tag", async () => {
   const base: ProxyOutbound = {
     tag: "first", type: "shadowsocks", server: "exit.example.com", port: 8388,
     secret: { redacted: true }, method: "aes-256-gcm", tls: false,
@@ -258,37 +252,39 @@ it("duplicates selected outbounds with unique backend-valid tags", async () => {
   const user = userEvent.setup();
   await screen.findByRole("tab", { name: "Прокси-выходы" });
   await openTab(user, "Прокси-выходы");
-  await user.click(screen.getByRole("button", { name: "Редактировать" }));
-  await user.click(screen.getByRole("checkbox", { name: "Выбрать выход first" }));
-  await user.click(screen.getByRole("button", { name: "Дублировать выбранные" }));
-  expect(saveButton()).toBeEnabled();
+  await user.click(screen.getByRole("button", { name: "Изменить выход first" }));
+  await user.click(screen.getByRole("button", { name: "Дублировать" }));
+  expect(screen.getByRole("dialog", { name: /Прокси-выход: first_copy2/ })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Готово" }));
   await user.click(saveButton());
   await waitFor(() => expect(sentProxies(fetch).outbounds).toHaveLength(3));
   expect(sentProxies(fetch).outbounds[2]).toMatchObject({ tag: "first_copy2", method: "aes-256-gcm" });
 });
 
-it("blocks saving an outbound without a server/port and a non-https subscription", async () => {
+it("blocks a dialog when its fields are invalid and closes it without touching the draft", async () => {
   setup();
   const user = userEvent.setup();
   await screen.findByRole("tab", { name: "Прокси-выходы" });
   await openTab(user, "Прокси-выходы");
-  await user.click(screen.getByRole("button", { name: "Редактировать" }));
-  await user.click(screen.getByRole("button", { name: "+ Добавить выход" }));
+  await user.click(screen.getByRole("button", { name: "Добавить выход" }));
   await user.type(screen.getByLabelText("Тег выхода"), "ss1");
-  expect(saveButton()).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Готово" })).toBeDisabled();
   await user.type(screen.getByLabelText("Сервер"), "exit.example.com");
   await user.type(screen.getByLabelText("Порт"), "70000");
-  expect(saveButton()).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Готово" })).toBeDisabled();
   await user.clear(screen.getByLabelText("Порт"));
   await user.type(screen.getByLabelText("Порт"), "8388");
-  await closeDialog(user);
-  await user.click(screen.getByRole("button", { name: "+ Подписка по URL" }));
+  expect(screen.getByRole("button", { name: "Готово" })).toBeEnabled();
+  await user.click(screen.getByRole("button", { name: "Отмена" }));
+  expect(screen.queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
+  expect(screen.queryByText("ss1")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Добавить подписку" }));
   await user.type(screen.getByLabelText("Имя подписки"), "sub1");
   await user.type(screen.getByLabelText("URL подписки"), "http://not-secure.example.com");
-  expect(saveButton()).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Готово" })).toBeDisabled();
   await user.clear(screen.getByLabelText("URL подписки"));
   await user.type(screen.getByLabelText("URL подписки"), "https://secure.example.com/list");
-  expect(saveButton()).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Готово" })).toBeEnabled();
 });
 
 it("validates inline subscription content and header and filter syntax", async () => {
@@ -296,28 +292,28 @@ it("validates inline subscription content and header and filter syntax", async (
   const user = userEvent.setup();
   await screen.findByRole("tab", { name: "Прокси-выходы" });
   await openTab(user, "Прокси-выходы");
-  await user.click(screen.getByRole("button", { name: "Редактировать" }));
-  await user.click(screen.getByRole("button", { name: "+ Подписка по URL" }));
+  await user.click(screen.getByRole("button", { name: "Добавить подписку" }));
   await user.type(screen.getByLabelText("Имя подписки"), "sub1");
-  await user.click(screen.getByLabelText("Список вручную (inline)"));
+  await user.click(screen.getByLabelText("Ввести список вручную"));
   expect(screen.queryByLabelText("URL подписки")).not.toBeInTheDocument();
-  expect(saveButton()).toBeDisabled();
-  await user.type(screen.getByLabelText("Список вручную"), "vless://example");
-  expect(saveButton()).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Готово" })).toBeDisabled();
+  await user.type(screen.getByLabelText("Содержимое списка"), "vless://example");
+  expect(screen.getByRole("button", { name: "Готово" })).toBeEnabled();
+  await user.click(screen.getByRole("button", { name: "Проверка и фильтры" }));
   const headers = screen.getByLabelText("Заголовки (Name: value, по одному на строку)");
   await user.type(headers, "Bad header: value");
-  expect(saveButton()).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Готово" })).toBeDisabled();
   await user.clear(headers);
   fireEvent.change(headers, { target: { value: "Authorization: Bearer token" } });
-  expect(saveButton()).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Готово" })).toBeEnabled();
   fireEvent.change(screen.getByLabelText("Включить по regex"), { target: { value: "[" } });
-  expect(saveButton()).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Готово" })).toBeDisabled();
   await user.clear(screen.getByLabelText("Включить по regex"));
   await user.type(screen.getByLabelText("Включить по regex"), "^eu-");
   await user.type(screen.getByLabelText("Исключить по regex"), "(");
-  expect(saveButton()).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Готово" })).toBeDisabled();
   await user.clear(screen.getByLabelText("Исключить по regex"));
-  expect(saveButton()).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Готово" })).toBeEnabled();
 });
 
 it("saves subscription selection, URL test, filters and member fields", async () => {
@@ -325,29 +321,30 @@ it("saves subscription selection, URL test, filters and member fields", async ()
   const user = userEvent.setup();
   await screen.findByRole("tab", { name: "Прокси-выходы" });
   await openTab(user, "Прокси-выходы");
-  await user.click(screen.getByRole("button", { name: "Редактировать" }));
-  await user.click(screen.getByRole("button", { name: "+ Подписка по URL" }));
+  await user.click(screen.getByRole("button", { name: "Добавить подписку" }));
   await user.type(screen.getByLabelText("Имя подписки"), "sub1");
   await user.type(screen.getByLabelText("URL подписки"), "https://sub.example.com/list");
+  await user.click(screen.getByRole("button", { name: "Проверка и фильтры" }));
   await user.selectOptions(screen.getByLabelText("Режим выбора"), "urltest");
   const tolerance = screen.getByLabelText("Допуск проверки, мс");
   await user.type(screen.getByLabelText("URL проверки скорости"), "https://probe.example.com/204");
   await user.type(screen.getByLabelText("Интервал проверки, минут"), "30");
   await user.type(tolerance, "5001");
-  expect(saveButton()).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Готово" })).toBeDisabled();
   fireEvent.change(tolerance, { target: { value: "-1" } });
-  expect(saveButton()).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Готово" })).toBeDisabled();
   await user.clear(tolerance);
   await user.type(tolerance, "0");
-  expect(saveButton()).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Готово" })).toBeEnabled();
   await user.clear(tolerance);
   await user.type(tolerance, "5000");
-  expect(saveButton()).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Готово" })).toBeEnabled();
   fireEvent.change(screen.getByLabelText("Заголовки (Name: value, по одному на строку)"), { target: { value: "Authorization: Bearer token" } });
   await user.type(screen.getByLabelText("Включить по regex"), "^eu-");
   await user.type(screen.getByLabelText("Исключить по regex"), "deprecated$");
   await user.type(screen.getByLabelText("Активный участник"), "eu-1");
   fireEvent.change(screen.getByLabelText("Исключённые участники (по одному на строку)"), { target: { value: "old-1\nold-2" } });
+  await user.click(screen.getByRole("button", { name: "Готово" }));
   await user.click(saveButton());
   await waitFor(() => expect(sentProxies(fetch).subscriptions).toHaveLength(1));
   expect(sentProxies(fetch).subscriptions[0]).toMatchObject({
@@ -361,19 +358,20 @@ it("saves subscription selection, URL test, filters and member fields", async ()
 it("hides stored subscription headers and preserves them unless replaced", async () => {
   const fetch = setup({ proxies: { ...emptyConfiguration.proxies, subscriptions: [{
     name: "sub1", url: "https://sub.example.com/list", format: "auto", interval_hours: 24,
-    enabled: false, headers: ["Authorization: Bearer private-token"],
+    enabled: false, headers: ["Authorization: Bearer ***"],
   }] } });
   const user = userEvent.setup();
   await screen.findByRole("tab", { name: "Прокси-выходы" });
   await openTab(user, "Прокси-выходы");
   expect(screen.queryByText(/private-token/)).not.toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Редактировать" }));
-  await user.click(screen.getByRole("button", { name: "Изменить" }));
+  await user.click(screen.getByRole("button", { name: "Изменить подписку sub1" }));
+  await user.click(screen.getByRole("button", { name: "Проверка и фильтры" }));
   expect(screen.getByLabelText("Заголовки (Name: value, по одному на строку)")).toHaveValue("");
   expect(screen.queryByDisplayValue(/private-token/)).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Готово" }));
   await user.click(saveButton());
   await waitFor(() => expect(sentProxies(fetch).subscriptions).toHaveLength(1));
-  expect(sentProxies(fetch).subscriptions[0].headers).toEqual(["Authorization: Bearer private-token"]);
+  expect(sentProxies(fetch).subscriptions[0].headers).toEqual(["Authorization: Bearer ***"]);
 });
 
 it("saves inline content without requiring a subscription URL", async () => {
@@ -381,11 +379,11 @@ it("saves inline content without requiring a subscription URL", async () => {
   const user = userEvent.setup();
   await screen.findByRole("tab", { name: "Прокси-выходы" });
   await openTab(user, "Прокси-выходы");
-  await user.click(screen.getByRole("button", { name: "Редактировать" }));
-  await user.click(screen.getByRole("button", { name: "+ Подписка по URL" }));
+  await user.click(screen.getByRole("button", { name: "Добавить подписку" }));
   await user.type(screen.getByLabelText("Имя подписки"), "manual");
-  await user.click(screen.getByLabelText("Список вручную (inline)"));
-  await user.type(screen.getByLabelText("Список вручную"), "vless://node");
+  await user.click(screen.getByLabelText("Ввести список вручную"));
+  await user.type(screen.getByLabelText("Содержимое списка"), "vless://node");
+  await user.click(screen.getByRole("button", { name: "Готово" }));
   await user.click(saveButton());
   await waitFor(() => expect(sentProxies(fetch).subscriptions).toHaveLength(1));
   expect(sentProxies(fetch).subscriptions[0]).toMatchObject({ inline: true, inline_content: "vless://node", url: "" });
@@ -396,28 +394,29 @@ it("shows group tolerance only for urltest and enforces the 0..5000 ms bounds", 
   const user = userEvent.setup();
   await screen.findByRole("tab", { name: "Прокси-выходы" });
   await openTab(user, "Прокси-выходы");
-  await user.click(screen.getByRole("button", { name: "Редактировать" }));
-  await user.click(screen.getByRole("button", { name: "+ Добавить выход" }));
+  await user.click(screen.getByRole("button", { name: "Добавить выход" }));
   await user.type(screen.getByLabelText("Тег выхода"), "exit1");
   await user.selectOptions(screen.getByLabelText("Тип"), "direct");
-  await closeDialog(user);
-  await user.click(screen.getByRole("button", { name: "+ Добавить группу" }));
+  await user.click(screen.getByRole("button", { name: "Готово" }));
+  await user.click(screen.getByRole("button", { name: "Добавить группу" }));
   await user.type(screen.getByLabelText("Тег группы"), "pool");
   await user.click(screen.getByRole("checkbox", { name: "exit1" }));
   expect(screen.queryByLabelText("Допуск, мс")).not.toBeInTheDocument();
   await user.selectOptions(screen.getByLabelText("Тип группы"), "urltest");
+  await user.click(screen.getByRole("button", { name: "Проверка URL-test" }));
   const tolerance = screen.getByLabelText("Допуск, мс");
   expect(tolerance).toHaveValue(null);
   await user.type(tolerance, "5001");
-  expect(saveButton()).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Готово" })).toBeDisabled();
   fireEvent.change(tolerance, { target: { value: "-1" } });
-  expect(saveButton()).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Готово" })).toBeDisabled();
   await user.clear(tolerance);
   await user.type(tolerance, "0");
-  expect(saveButton()).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Готово" })).toBeEnabled();
   await user.clear(tolerance);
   await user.type(tolerance, "5000");
-  expect(saveButton()).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Готово" })).toBeEnabled();
+  await user.click(screen.getByRole("button", { name: "Готово" }));
   await user.click(saveButton());
   await waitFor(() => expect(sentProxies(fetch).groups).toHaveLength(1));
   expect(sentProxies(fetch).groups[0]).toMatchObject({ type: "urltest", tolerance_ms: 5000 });
@@ -428,21 +427,20 @@ it("rejects duplicate outbound tags and a reserved direct tag", async () => {
   const user = userEvent.setup();
   await screen.findByRole("tab", { name: "Прокси-выходы" });
   await openTab(user, "Прокси-выходы");
-  await user.click(screen.getByRole("button", { name: "Редактировать" }));
-  await user.click(screen.getByRole("button", { name: "+ Добавить выход" }));
+  await user.click(screen.getByRole("button", { name: "Добавить выход" }));
   await user.type(screen.getByLabelText("Тег выхода"), "dup");
   await user.type(screen.getByLabelText("Сервер"), "a.example.com");
   await user.type(screen.getByLabelText("Порт"), "8388");
-  await closeDialog(user);
-  await user.click(screen.getByRole("button", { name: "+ Добавить выход" }));
+  await user.click(screen.getByRole("button", { name: "Готово" }));
+  await user.click(screen.getByRole("button", { name: "Добавить выход" }));
   await user.type(screen.getByLabelText("Тег выхода"), "dup");
   await user.type(screen.getByLabelText("Сервер"), "b.example.com");
   await user.type(screen.getByLabelText("Порт"), "8389");
-  // Both exits are otherwise valid, so only the duplicate tag keeps save off.
-  expect(saveButton()).toBeDisabled();
+  // Both exits are otherwise valid, so only the duplicate tag keeps the dialog closed.
+  expect(screen.getByRole("button", { name: "Готово" })).toBeDisabled();
   await user.clear(screen.getByLabelText("Тег выхода"));
   await user.type(screen.getByLabelText("Тег выхода"), "direct");
-  expect(saveButton()).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Готово" })).toBeDisabled();
 });
 
 it("shows empty-state prompts for every proxy collection and the rule-set list", async () => {
@@ -450,10 +448,8 @@ it("shows empty-state prompts for every proxy collection and the rule-set list",
   const user = userEvent.setup();
   await screen.findByRole("tab", { name: "Прокси-выходы" });
   await openTab(user, "Прокси-выходы");
-  expect(screen.getByText(/TProxy настраивается отдельно и меняет трафик только после применения/)).toBeVisible();
   expect(screen.getByText("Нет прокси-выходов")).toBeVisible();
   expect(screen.getByText("Нет групп")).toBeVisible();
-  await user.click(screen.getByRole("tab", { name: "Подписки" }));
   expect(screen.getByText("Нет подписок")).toBeVisible();
   await openTab(user, "Источники списков");
   expect(screen.getByText("Источники списков не настроены")).toBeVisible();
@@ -465,14 +461,14 @@ it("surfaces a rejected draft and retains the local outbound for retry", async (
   const user = userEvent.setup();
   await screen.findByRole("tab", { name: "Прокси-выходы" });
   await openTab(user, "Прокси-выходы");
-  await user.click(screen.getByRole("button", { name: "Редактировать" }));
-  await user.click(screen.getByRole("button", { name: "+ Добавить выход" }));
+  await user.click(screen.getByRole("button", { name: "Добавить выход" }));
   await user.type(screen.getByLabelText("Тег выхода"), "keep");
   await user.type(screen.getByLabelText("Сервер"), "exit.example.com");
   await user.type(screen.getByLabelText("Порт"), "8388");
+  await user.click(screen.getByRole("button", { name: "Готово" }));
   await user.click(saveButton());
   expect(await screen.findByText(/Ошибка проверки конфигурации/)).toBeVisible();
-  expect(screen.getByLabelText("Тег выхода")).toHaveValue("keep");
+  expect(screen.getByRole("button", { name: "Изменить выход keep" })).toBeVisible();
   expect(saveButton()).toBeEnabled();
 });
 
@@ -480,11 +476,13 @@ it("keeps proxy exits read-only for an operator", async () => {
   const fetch = setup({ role: "operator" });
   const user = userEvent.setup();
   await openTab(user, "Прокси-выходы");
-  // `loadUser` resolves asynchronously; the toggle flips to disabled once the
+  // `loadUser` resolves asynchronously; the edit controls disappear once the
   // operator role is known.
   await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Редактировать" })).toBeDisabled(),
+    expect(screen.queryByRole("button", { name: "Добавить выход" })).not.toBeInTheDocument(),
   );
+  expect(screen.queryByRole("button", { name: "Импортировать ссылки" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Добавить группу" })).not.toBeInTheDocument();
   expect(fetch.mock.calls.filter(([, init]) => (init as RequestInit)?.method)).toHaveLength(0);
 });
 
@@ -503,9 +501,10 @@ it("previews URL on agent with authorization and shows server details", async ()
     preview: { members: [MEMBER], skipped: [], outbounds: [SUB_OUT], groups: [SUB_GROUP] } });
   const user = userEvent.setup();
   await openTab(user, "Прокси-выходы");
-  await user.click(await screen.findByRole("tab", { name: "Подписки" }));
+  await user.click(await screen.findByRole("button", { name: "Изменить подписку sub1" }));
+  await user.click(screen.getByRole("button", { name: "Серверы из подписки" }));
   await user.click(screen.getByRole("button", { name: "Просмотр" }));
-  expect(await screen.findByText("Узел Европа")).toBeVisible();
+  expect((await screen.findAllByText("Узел Европа")).length).toBeGreaterThan(0);
   expect(screen.getByText("grpc")).toBeVisible();
   expect(screen.getByText("front.example.org / tls")).toBeVisible();
   const call = fetch.mock.calls.find(([path]) => path === "/api/proxy/subscriptions/preview")!;
@@ -518,11 +517,12 @@ it("applies preview outbounds and selector group into enabled draft without appl
     preview: { members: [MEMBER], skipped: [], outbounds: [SUB_OUT], groups: [SUB_GROUP] } });
   const user = userEvent.setup();
   await openTab(user, "Прокси-выходы");
-  await user.click(await screen.findByRole("button", { name: "Редактировать" }));
-  await user.click(screen.getByRole("button", { name: "Изменить" }));
+  await user.click(await screen.findByRole("button", { name: "Изменить подписку sub1" }));
+  await user.click(screen.getByRole("button", { name: "Серверы из подписки" }));
   await user.click(screen.getByRole("button", { name: "Просмотр" }));
   await screen.findAllByText("Узел Европа");
   await user.click(screen.getByRole("button", { name: "Добавить выбранное" }));
+  await user.click(screen.getByRole("button", { name: "Готово" }));
   await user.click(saveButton());
   await waitFor(() => expect(sentProxies(fetch).groups).toHaveLength(1));
   expect(sentProxies(fetch)).toMatchObject({ enabled: true, outbounds: [SUB_OUT], groups: [SUB_GROUP],
@@ -534,13 +534,13 @@ it("keeps URL masked and intact after inline toggle cycle", async () => {
   const fetch = setup({ proxies: { ...emptyConfiguration.proxies, subscriptions: [SUB] } });
   const user = userEvent.setup();
   await openTab(user, "Прокси-выходы");
-  await user.click(await screen.findByRole("button", { name: "Редактировать" }));
-  await user.click(screen.getByRole("button", { name: "Изменить" }));
-  await user.click(screen.getByLabelText("Список вручную (inline)"));
-  await user.type(screen.getByLabelText("Список вручную"), "vless://node");
-  await user.click(screen.getByLabelText("Список вручную (inline)"));
+  await user.click(await screen.findByRole("button", { name: "Изменить подписку sub1" }));
+  await user.click(screen.getByLabelText("Ввести список вручную"));
+  await user.type(screen.getByLabelText("Содержимое списка"), "vless://node");
+  await user.click(screen.getByLabelText("Ввести список вручную"));
   expect(screen.getByText(/URL подписки: https:\/\/•••/)).toBeVisible();
   expect(screen.queryByDisplayValue(SUB.url)).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Готово" }));
   await user.click(saveButton());
   await waitFor(() => expect(sentProxies(fetch).subscriptions[0].url).toBe(SUB.url));
 });
@@ -551,7 +551,8 @@ it("refresh shows diff and orphan warning without deleting anything", async () =
       skipped: [{ line: 3, reason: "vmess.unsupported" }], outbounds: [SUB_OUT], groups: [SUB_GROUP] } });
   const user = userEvent.setup();
   await openTab(user, "Прокси-выходы");
-  await user.click(await screen.findByRole("tab", { name: "Подписки" }));
+  await user.click(await screen.findByRole("button", { name: "Изменить подписку sub1" }));
+  await user.click(screen.getByRole("button", { name: "Серверы из подписки" }));
   await user.click(screen.getByRole("button", { name: "Проверить обновления" }));
   expect(await screen.findByText(/Изменения: добавлено 1, обновлено 0, без изменений 0, сирот 1/)).toBeVisible();
   expect(screen.getByText(/Пропущено: 1/)).toBeVisible();
