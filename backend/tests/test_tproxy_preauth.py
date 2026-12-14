@@ -43,10 +43,10 @@ def test_default_deny_and_exemption_precedence():
 
 def test_first_match_disabled_ties_and_verdicts():
     output = generate_tproxy_preauthorization(rules_version([
-        dict(name='z_pass', ingress_zone='lan', action='pass', order=1),
-        dict(name='a_block', ingress_zone='lan', action='block', order=1, log=True),
-        dict(name='disabled', ingress_zone='lan', action='pass', order=0, enabled=False),
-        dict(name='reject_rest', ingress_zone='lan', action='reject', order=2),
+        dict(name='z_pass', ingress_interface='eth1', action='pass', order=1),
+        dict(name='a_block', ingress_interface='eth1', action='block', order=1, log=True),
+        dict(name='disabled', ingress_interface='eth1', action='pass', order=0, enabled=False),
+        dict(name='reject_rest', ingress_interface='eth1', action='reject', order=2),
     ]))
     assert output.index('comment "a_block"') < output.index('comment "z_pass"') < output.index('comment "reject_rest"')
     assert 'counter log prefix "vs-router " drop comment "a_block"' in output
@@ -58,9 +58,9 @@ def test_first_match_disabled_ties_and_verdicts():
 @pytest.mark.parametrize('dst', ['zone:wan', 'any', '198.51.100.0/24'])
 def test_destination_uses_route_and_all_passes_require_assigned_egress(dst):
     output = generate_tproxy_preauthorization(rules_version([
-        dict(name='allow', ingress_zone='lan', src='zone:lan', dst=dst, action='pass')]))
+        dict(name='allow', ingress_interface='eth1', src='zone:lan', dst=dst, action='pass')]))
     assert output.index('oifname { "eth0", "eth1" } goto transit') < output.index('comment "allow"')
-    assert 'iifname { "eth1" } meta nfproto ipv4 iifname { "eth1" }' in output
+    assert 'iifname "eth1" meta nfproto ipv4 iifname { "eth1" }' in output
     if dst == 'zone:wan':
         assert 'fib daddr . mark oifname { "eth0" } meta mark set meta mark | 0x400 counter return' in output
         assert '203.0.113' not in output

@@ -661,7 +661,7 @@ def test_server_tunnel_traffic_is_forwarded_to_the_wan(config):
     # still wins over the implicit egress grant.
     blocked = json.loads(json.dumps(config))
     blocked['configuration']['firewall_rules'] = [{
-        'name': 'no_egress', 'ingress_zone': 'lan', 'action': 'block', 'order': 0}]
+        'name': 'no_egress', 'ingress_interface': 'wg0', 'action': 'block', 'order': 0}]
     output = generate_nftables(ConfigurationVersion.model_validate(blocked))
     assert output.index('comment "no_egress"') < output.index('comment "tunnel_vpn_forward"')
 

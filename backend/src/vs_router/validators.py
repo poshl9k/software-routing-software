@@ -304,8 +304,9 @@ def validate_configuration(c):
         elif value != "any":
             address(value)
     for r in c.firewall_rules:
-        if r.ingress_zone not in zones:
-            fail("rule.ingress_zone")
+        ingress = interfaces.get(r.ingress_interface)
+        if ingress is None or not ingress.zone:
+            fail("rule.ingress_interface")
         selector(r.src)
         selector(r.dst)
         if r.src == "zone:router":

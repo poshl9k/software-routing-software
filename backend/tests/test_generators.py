@@ -22,7 +22,7 @@ def test_golden(name, generator, extension):
 def test_firewall_tcp_udp_ports():
     version = ConfigurationVersion.model_validate({"configuration": {
         "interfaces": [{"name": "eth0", "zone": "lan"}],
-        "firewall_rules": [{"name": "both", "ingress_zone": "lan", "protocol": "tcp_udp",
+        "firewall_rules": [{"name": "both", "ingress_interface": "eth0", "protocol": "tcp_udp",
                             "destination_ports": "443", "action": "pass"}],
     }})
     lines = [line for line in generate_nftables(version).splitlines() if 'comment "both"' in line]
@@ -34,7 +34,7 @@ def test_firewall_tcp_udp_ports():
 def test_firewall_tcp_port_stays_single_protocol():
     version = ConfigurationVersion.model_validate({"configuration": {
         "interfaces": [{"name": "eth0", "zone": "lan"}],
-        "firewall_rules": [{"name": "tcp_only", "ingress_zone": "lan", "protocol": "tcp",
+        "firewall_rules": [{"name": "tcp_only", "ingress_interface": "eth0", "protocol": "tcp",
                             "destination_ports": "443", "action": "pass"}],
     }})
     lines = [line for line in generate_nftables(version).splitlines() if 'comment "tcp_only"' in line]
@@ -228,7 +228,7 @@ def test_explicit_dns_block_precedes_automatic_accept():
     version = _service_version()
     data = version.model_dump()
     data["configuration"]["firewall_rules"] = [{
-        "name": "dns_block", "ingress_zone": "lan", "protocol": "udp",
+        "name": "dns_block", "ingress_interface": "vlan1", "protocol": "udp",
         "src": "172.20.1.0/24", "dst": "zone:router", "destination_ports": "53",
         "action": "block", "order": 0,
     }]

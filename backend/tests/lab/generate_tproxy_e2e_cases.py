@@ -61,18 +61,20 @@ def _enabled(version):
 
 
 def _allow_rules():
-    return [
-        {"name": "allow_tcp", "ingress_zone": "lan", "dst": "zone:wan", "protocol": "tcp",
+    base = [
+        {"name": "allow_tcp", "ingress_interface": "lan0", "dst": "zone:wan", "protocol": "tcp",
          "destination_ports": "19090", "action": "pass", "order": 10},
-        {"name": "allow_udp", "ingress_zone": "lan", "dst": "zone:wan", "protocol": "udp",
+        {"name": "allow_udp", "ingress_interface": "lan0", "dst": "zone:wan", "protocol": "udp",
          "destination_ports": "19090", "action": "pass", "order": 10},
-        {"name": "dns_udp", "ingress_zone": "lan", "dst": "zone:router", "protocol": "udp",
+        {"name": "dns_udp", "ingress_interface": "lan0", "dst": "zone:router", "protocol": "udp",
          "destination_ports": "53", "action": "pass", "order": 20},
-        {"name": "dns_tcp", "ingress_zone": "lan", "dst": "zone:router", "protocol": "tcp",
+        {"name": "dns_tcp", "ingress_interface": "lan0", "dst": "zone:router", "protocol": "tcp",
          "destination_ports": "53", "action": "pass", "order": 20},
-        {"name": "mgmt", "ingress_zone": "lan", "dst": "zone:router", "protocol": "tcp",
+        {"name": "mgmt", "ingress_interface": "lan0", "dst": "zone:router", "protocol": "tcp",
          "destination_ports": "443", "action": "pass", "order": 20},
     ]
+    return base + [dict(rule, name=rule["name"] + "_lan1", ingress_interface="lan1")
+                   for rule in base]
 
 
 def generate_cases():

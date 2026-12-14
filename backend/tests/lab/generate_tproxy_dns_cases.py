@@ -25,9 +25,9 @@ def generate_cases():
             'recursive': False, 'upstreams': [],
         },
         'firewall_rules': [
-            {'name': 'dns_udp', 'ingress_zone': 'lan', 'dst': 'zone:router',
+            {'name': 'dns_udp', 'ingress_interface': 'lan0', 'dst': 'zone:router',
              'protocol': 'udp', 'destination_ports': '53', 'action': 'pass'},
-            {'name': 'dns_tcp', 'ingress_zone': 'lan', 'dst': 'zone:router',
+            {'name': 'dns_tcp', 'ingress_interface': 'lan0', 'dst': 'zone:router',
              'protocol': 'tcp', 'destination_ports': '53', 'action': 'pass'},
         ],
         'outbound_nat_mode': 'disabled', 'anti_lockout': False,

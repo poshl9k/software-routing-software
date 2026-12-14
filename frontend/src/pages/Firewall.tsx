@@ -15,7 +15,7 @@ import { InfoNote } from "../components/InfoNote";
 import { PageHeader } from "../components/PageHeader";
 import { PageSection } from "../components/PageSection";
 import { Field } from "../components/Field";
-import { Select, SelectField, InterfaceSelect } from "../components/Select";
+import { Select, SelectField, InterfaceSelect, interfaceLabel } from "../components/Select";
 import { Toggle } from "../components/Toggle";
 import { EditorFooter, EditorFieldset } from "../components/EditorShell";
 import { FormGrid } from "../components/Form";
@@ -45,7 +45,11 @@ const ruleActions: { value: FirewallRule["action"]; label: string }[] = [
 const ruleActionLabel = (action: FirewallRule["action"]) =>
   ruleActions.find((option) => option.value === action)?.label ?? action;
 const endpointLabel = (value: string) =>
-  value === "any" ? "Любой" : value === "zone:lan" ? "Домашняя сеть" : value === "zone:router" ? "Роутер" : value;
+  value === "any" ? "Любой"
+    : value === "zone:lan" ? "Домашняя сеть"
+    : value === "zone:router" ? "Роутер"
+    : value.startsWith("zone:") ? `Зона ${value.slice(5)}`
+    : value;
 
 const protocols: { value: FirewallRule["protocol"]; label: string }[] = [
   { value: "any", label: "any" },
@@ -77,7 +81,8 @@ export default function Firewall() {
   const downloadAliases=async()=>{editor.setError(null);try{const blob=await api.exportAliases(exportFormat,null);const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=`aliases.${exportFormat}`;a.click();URL.revokeObjectURL(url);}catch(e){editor.setError(e);}};
   const previewAliases=async(data:string)=>{editor.setError(null);try{let body:{aliases:Alias[]}|{data:string}={data};try{const parsed=JSON.parse(data);const imported=Array.isArray(parsed)?parsed:parsed?.aliases;if(Array.isArray(imported))body={aliases:imported as Alias[]};}catch{/* TXT/CSV input */}setPreview(await api.previewAliases(body));}catch(e){editor.setError(e);}};
   const importAliases=async()=>{if(!preview)return;editor.setError(null);try{await api.importAliases(preview.aliases,importMode);const aliases=importMode==="replace"?preview.aliases:[...c.aliases,...preview.aliases.filter(a=>!c.aliases.some(x=>x.name===a.name))];await saveDraft({...c,aliases});editor.setValue(editor.value?{...editor.value,aliases}:null);setPreview(null);}catch(e){editor.setError(e);}};
-  const [tab, setTab] = useState("wan");
+  const [tab, setTab] = useState("Правила");
+  const [interfaceChoice, setInterfaceChoice] = useState("");
   const [composerIndex, setComposerIndex] = useState<number | null>(null);
   // Server tunnels that open their listen port on the WAN (generated rules).
   const openTunnels = c.tunnels.filter(
@@ -86,37 +91,36 @@ export default function Firewall() {
   const rows: Editable = editor.value ?? c;
   const isEditMode = editor.isEdit;
   const patch = (value: Partial<Editable>) => editor.setValue({ ...rows, ...value });
-  const zones = [
-    ...new Set([
-      "wan",
-      "lan",
-      "router",
-      ...c.interfaces.flatMap((i) => (i.zone ? [i.zone] : [])),
-      ...rows.firewall_rules.map((r) => r.ingress_zone),
-    ]),
-  ];
-  const zone = zones.includes(tab);
+  const assigned = c.interfaces.filter((i) => !!i.zone);
+  const preferred = assigned.find((i) => i.zone === "wan") ?? assigned[0];
+  const specialTabs = ["Правила", "Port Forward", "Outbound NAT", "Псевдонимы"];
+  const activeInterface = assigned.find((i) => i.name === interfaceChoice)?.name ?? preferred?.name ?? "";
+  const selectedInterface = assigned.find((i) => i.name === activeInterface);
   const wan = c.interfaces.filter((i) => i.zone === "wan").map((i) => i.name);
   const rules = rows.firewall_rules
     .map((r, index) => ({ ...r, index }))
-    .filter((r) => r.ingress_zone === tab)
+    .filter((r) => r.ingress_interface === activeInterface)
     .sort((a, b) => a.order - b.order);
+  const orphanRules = rows.firewall_rules.filter(
+    (r) => !assigned.some((i) => i.name === r.ingress_interface),
+  );
   const updateRule = (index: number, value: Partial<FirewallRule>) =>
     patch({
       firewall_rules: rows.firewall_rules.map((r, i) =>
         i === index ? { ...r, ...value } : r,
       ),
     });
-  const setZoneRules = (ordered: FirewallRule[]) =>
+  const setInterfaceRules = (ordered: FirewallRule[]) =>
     patch({
       firewall_rules: [
-        ...rows.firewall_rules.filter((r) => r.ingress_zone !== tab),
+        ...rows.firewall_rules.filter((r) => r.ingress_interface !== activeInterface),
         ...ordered.map((r, order) => ({ ...r, order })),
       ],
     });
   const allValid =
     rows.firewall_rules.every(
       (r) =>
+        assigned.some((i) => i.name === r.ingress_interface) &&
         uniqueName(r.name, rows.firewall_rules) &&
         endpointValid(r.src) &&
         endpointValid(r.dst),
@@ -178,21 +182,41 @@ export default function Firewall() {
           </Button>
         </div>
       )}
+      {orphanRules.length > 0 && (
+        <InfoNote severity="warning">
+          Правила ссылаются на интерфейс без зоны или отсутствующий интерфейс:{" "}
+          {orphanRules.map((r) => `${r.name || "без имени"} → ${r.ingress_interface}`).join("; ")}.
+          Назначьте ему зону в разделе «Сеть» или удалите эти правила.
+        </InfoNote>
+      )}
       <ValueTabs
         value={tab}
         change={(value) => { setTab(value); setComposerIndex(null); }}
-        tabs={[...zones, "Port Forward", "Outbound NAT", "Псевдонимы"].map((z) => ({
-          value: z,
-          label: z,
-        }))}
+        tabs={specialTabs.map((value) => ({ value, label: value }))}
       />
       <EditorFieldset disabled={editor.saving}>
-        {zone && (
-          <Card title={`Правила зоны ${tab}`}>
+        {tab === "Правила" && assigned.length === 0 && (
+          <Card title="Правила firewall">
+            <InfoNote>
+              Правила привязываются к интерфейсу входа. Назначьте зону хотя бы одному
+              интерфейсу в разделе «Сеть» — после этого появится выбор интерфейса.
+            </InfoNote>
+          </Card>
+        )}
+        {tab === "Правила" && selectedInterface && (
+          <Card title="Правила firewall">
+            <Select
+              label="Интерфейс"
+              value={activeInterface}
+              options={assigned.map((i) => ({ value: i.name, label: interfaceLabel(i.name, c.interfaces) }))}
+              onChange={(value) => { setInterfaceChoice(value); setComposerIndex(null); }}
+              sx={{ maxWidth: 380, mb: 2 }}
+            />
             <InfoNote>
               Правила проверяются сверху вниз; первое совпадение решает. Затем запретить всё остальное.
+              «Куда: Роутер» (zone:router) — трафик на сам роутер.
             </InfoNote>
-            {tab === "wan" && openTunnels.length > 0 && (
+            {selectedInterface.zone === "wan" && openTunnels.length > 0 && (
               <InfoNote>
                 Сгенерированные правила туннелей (не редактируются здесь):{" "}
                 {openTunnels
@@ -221,7 +245,7 @@ export default function Firewall() {
                     isEditMode ? <>
                       <Button onClick={() => setComposerIndex(r.index)}>Изменить</Button>
                       {remove(() => {
-                        setZoneRules(rules.filter(item => item.index !== r.index).map(({ index: _index, ...rule }) => rule));
+                        setInterfaceRules(rules.filter(item => item.index !== r.index).map(({ index: _index, ...rule }) => rule));
                         if (composerIndex === r.index) setComposerIndex(null);
                       }, `Удалить правило ${r.name || `#${position + 1}`}`)}
                     </> : null,
@@ -233,16 +257,18 @@ export default function Firewall() {
             )}
             {isEditMode && <Button onClick={() => {
               const next = rows.firewall_rules.length;
-              patch({ firewall_rules: [...rows.firewall_rules, { name: "", ingress_zone: tab,
+              patch({ firewall_rules: [...rows.firewall_rules, { name: "", ingress_interface: activeInterface,
                 protocol: "any", src: "any", dst: "any", destination_ports: null,
                 action: "block", order: Math.max(-1, ...rules.map(r => r.order)) + 1,
                 enabled: false, log: false, counters: { states: 0, packets: 0, bytes: 0 },
               }] }); setComposerIndex(next);
             }}>Добавить правило</Button>}
-            <Badge>
-              Anti-lockout: доступ к панели с lan —{" "}
-              {c.anti_lockout ? "вкл" : "выкл"}
-            </Badge>
+            {selectedInterface.zone === "lan" && (
+              <Badge>
+                Anti-lockout: доступ к панели с lan —{" "}
+                {c.anti_lockout ? "вкл" : "выкл"}
+              </Badge>
+            )}
           </Card>
         )}
         {tab === "Port Forward" && (
@@ -592,7 +618,7 @@ export default function Firewall() {
           </Card>
         )}
       </EditorFieldset>
-      {isEditMode && composerIndex !== null && rows.firewall_rules[composerIndex]?.ingress_zone === tab && (() => {
+      {isEditMode && tab === "Правила" && composerIndex !== null && rows.firewall_rules[composerIndex]?.ingress_interface === activeInterface && (() => {
         const r = rows.firewall_rules[composerIndex];
         const position = rules.findIndex(item => item.index === composerIndex);
         return <Dialog open onClose={editor.saving ? undefined : () => setComposerIndex(null)} fullWidth maxWidth="md" aria-labelledby="firewall-rule-editor-title">
@@ -605,8 +631,8 @@ export default function Firewall() {
                 <Toggle label="Включено" value={r.enabled} onChange={enabled => updateRule(composerIndex, { enabled })} />
               </FormGrid></PageSection>
               <PageSection title="Условие"><FormGrid>
-                <Field label="Откуда" value={r.src} valid={endpointValid(r.src)} hint="any, IP/CIDR, @алиас, zone:lan" onChange={src => updateRule(composerIndex, { src })} />
-                <Field label="Куда" value={r.dst} valid={endpointValid(r.dst)} hint="any, IP/CIDR, @алиас, zone:lan" onChange={dst => updateRule(composerIndex, { dst })} />
+                <Field label="Откуда" value={r.src} valid={endpointValid(r.src)} hint="any, IP/CIDR, @алиас, zone:lan (сеть), zone:router (роутер)" onChange={src => updateRule(composerIndex, { src })} />
+                <Field label="Куда" value={r.dst} valid={endpointValid(r.dst)} hint="any, IP/CIDR, @алиас, zone:lan (сеть), zone:router (роутер)" onChange={dst => updateRule(composerIndex, { dst })} />
                 <Select label="Протокол" value={r.protocol} options={protocols} onChange={protocol => updateRule(composerIndex, { protocol: protocol as FirewallRule["protocol"] })} />
                 <Field label="Порт / @алиас" value={r.destination_ports ?? ""} onChange={destination_ports => updateRule(composerIndex, { destination_ports: destination_ports || null })} />
               </FormGrid></PageSection>
@@ -616,7 +642,7 @@ export default function Firewall() {
                   const ordered = rules.map(({ index: _index, ...rule }) => rule);
                   const [moving] = ordered.splice(position, 1);
                   ordered.splice(Number(value), 0, moving);
-                  setZoneRules(ordered); setComposerIndex(null);
+                  setInterfaceRules(ordered); setComposerIndex(null);
                 }} />
                 <Toggle label="Записывать совпадения" value={r.log} onChange={log => updateRule(composerIndex, { log })} />
               </FormGrid></PageSection>

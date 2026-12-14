@@ -86,7 +86,7 @@ class _FirewallCompiler:
                 # so a match-time FIB lookup never sees ink the rule itself writes.
                 stamp = stamps.get(r.action, "")
                 log = ' log prefix "vs-router "' if r.log else ""
-                yield f'        iifname {names(self.zones[r.ingress_zone])} {clause} {stamp}counter{log} {action} comment "{r.name}"'
+                yield f'        iifname "{r.ingress_interface}" {clause} {stamp}counter{log} {action} comment "{r.name}"'
 
 
 def _address_sets(aliases, expanded):

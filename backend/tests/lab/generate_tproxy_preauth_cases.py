@@ -34,9 +34,9 @@ def generate_cases(protocol='udp', *, input_proof=False, mark_collision=False,
     if interception_udp and protocol != 'udp':
         raise ValueError('UDP-only TProxy interception experiment')
     interfaces = [{'name': 'lan0', 'zone': 'lan'}, {'name': 'wan0', 'zone': 'wan'}]
-    allow = {'name': 'allow', 'ingress_zone': 'lan', 'dst': 'zone:wan', 'protocol': protocol,
+    allow = {'name': 'allow', 'ingress_interface': 'lan0', 'dst': 'zone:wan', 'protocol': protocol,
              'destination_ports': '19090', 'action': 'pass', 'order': 10}
-    deny = {'name': 'deny', 'ingress_zone': 'lan', 'dst': 'zone:wan', 'protocol': protocol,
+    deny = {'name': 'deny', 'ingress_interface': 'lan0', 'dst': 'zone:wan', 'protocol': protocol,
             'destination_ports': '19090', 'action': 'block', 'order': 0}
     cases = {'allow': [allow], 'deny_first': [allow, deny], 'default_deny': [],
              'allow_first': [dict(allow, order=0), dict(deny, order=10)], 'off': []}
@@ -60,7 +60,7 @@ def generate_cases(protocol='udp', *, input_proof=False, mark_collision=False,
             key = 'off_interception' if name == 'off' else name + '_interception'
             outputs[key] = generate_tproxy_interception(version)
     # Real ordinary firewall: local INPUT allow, otherwise default deny.
-    local = {'name': 'local_' + protocol, 'ingress_zone': 'lan', 'dst': 'zone:router',
+    local = {'name': 'local_' + protocol, 'ingress_interface': 'lan0', 'dst': 'zone:router',
              'protocol': protocol, 'destination_ports': '19090', 'action': 'pass'}
     for name, forwards in (
         ('local', []),

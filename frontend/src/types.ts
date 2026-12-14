@@ -49,7 +49,7 @@ export interface DHCPSubnet {
 }
 export interface FirewallRule {
   name: string;
-  ingress_zone: string;
+  ingress_interface: string;
   protocol: "any" | "tcp" | "udp" | "tcp_udp" | "icmp" | "ipv6-icmp";
   src: string;
   dst: string;

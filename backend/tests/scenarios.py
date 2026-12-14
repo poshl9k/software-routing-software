@@ -10,7 +10,7 @@ def scenario(name):
             {"name": "eth1", "zone": "lan", "addresses": ["192.168.10.1/24"]},
             {"name": "eth2"},
         ],
-        "firewall_rules": [{"name": "lan_allow", "ingress_zone": "lan", "action": "pass"}],
+        "firewall_rules": [{"name": "lan_allow", "ingress_interface": "eth1", "action": "pass"}],
         "dhcp_subnets": [{"id": 1, "interface": "eth1", "subnet": "192.168.10.0/24",
                           "pools": [{"start": "192.168.10.100", "end": "192.168.10.200"}],
                           "routers": ["192.168.10.1"], "dns_servers": ["192.168.10.1"],
@@ -27,10 +27,10 @@ def scenario(name):
             {"name": "clients", "type": "address", "includes": ["hosts"]},
         ]
         config["firewall_rules"] = [
-            {"name": "blocked", "ingress_zone": "lan", "src": "192.168.10.15", "action": "block", "order": 0},
-            {"name": "web_allow", "ingress_zone": "lan", "protocol": "tcp", "src": "@clients",
+            {"name": "blocked", "ingress_interface": "eth1", "src": "192.168.10.15", "action": "block", "order": 0},
+            {"name": "web_allow", "ingress_interface": "eth1", "protocol": "tcp", "src": "@clients",
              "destination_ports": "@services", "action": "pass", "order": 1},
-            {"name": "reject_rest", "ingress_zone": "lan", "action": "reject", "order": 2, "log": True},
+            {"name": "reject_rest", "ingress_interface": "eth1", "action": "reject", "order": 2, "log": True},
         ]
         config["port_forwards"] = [{"name": "https", "interface": "eth0", "protocol": "tcp",
                                     "external_port": 443, "wan_address": "203.0.113.3",

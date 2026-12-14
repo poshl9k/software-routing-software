@@ -501,8 +501,8 @@ ADR-0027 проверен на живой панели**: после приме�
     невидимой системной зоной (правила «этот роутер»), либо явно исключить из пользовательского
     списка. Согласовать с `CONTEXT.md`/ADR перед реализацией.
 - **Ссылки:** макет `mockups/firewall.html`; текущий код `frontend/src/pages/Firewall.tsx`,
-  `frontend/src/types.ts:35` (`FirewallRule.ingress_zone`), `frontend/src/editor.tsx` (`nameValid`).
-- **Статус:** в плане, не начато.
+  `frontend/src/types.ts:35` (`FirewallRule.ingress_interface`), `frontend/src/editor.tsx` (`nameValid`).
+- **Статус:** заменено решением 15.12.2026: правила firewall привязаны к интерфейсу входа (модель pfSense, вкладки — назначенные интерфейсы), зоны остаются группировкой интерфейсов без отдельного CRUD; вариант с выпадающим списком зон не реализуется.
 
 ### Firewall: встроенные псевдонимы (system aliases) + автодополнение в полях правил
 

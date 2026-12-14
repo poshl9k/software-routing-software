@@ -62,8 +62,17 @@ const saveButton = () =>
   screen.getByRole("button", { name: "Сохранить" });
 const ruleDialog = () => screen.getByRole("dialog", { name: "Правило: Новое правило" });
 
+const firewallConfiguration: Configuration = {
+  ...emptyConfiguration,
+  interfaces: [
+    { name: "eth0", type: "physical", zone: "wan", description: "Провайдер", addressing: "static", addresses: ["203.0.113.2/24"], parent: null, vlan_id: null, members: [] },
+    { name: "eth1", type: "physical", zone: "lan", description: null, addressing: "static", addresses: ["192.168.10.1/24"], parent: null, vlan_id: null, members: [] },
+    { name: "eth2", type: "physical", zone: null, description: "Сервисная", addressing: "static", addresses: [], parent: null, vlan_id: null, members: [] },
+  ],
+};
+
 it("shows one add action and an empty Firewall rules state", async () => {
-  mockApi(emptyConfiguration);
+  mockApi(firewallConfiguration);
   await open(<Firewall />);
   expect(screen.getByText("Нет правил.")).toBeVisible();
   expect(screen.getAllByRole("button", { name: "Добавить правило" })).toHaveLength(1);
@@ -78,7 +87,7 @@ it("shows one add action and an empty Firewall rules state", async () => {
 });
 
 it("removes a newly added Firewall rule by its name", async () => {
-  mockApi(emptyConfiguration);
+  mockApi(firewallConfiguration);
   const user = userEvent.setup();
   await open(<Firewall />);
   await user.click(screen.getByRole("button", { name: "Добавить правило" }));
@@ -93,7 +102,7 @@ it("removes a newly added Firewall rule by its name", async () => {
 });
 
 it("validates and cancels a new Firewall rule locally", async () => {
-  const fetch = mockApi();
+  const fetch = mockApi(firewallConfiguration);
   const user = userEvent.setup();
   await open(<Firewall />);
   await user.click(screen.getByRole("button", { name: "Добавить правило" }));
@@ -110,7 +119,7 @@ it("validates and cancels a new Firewall rule locally", async () => {
 });
 
 it("saves a new Firewall rule with unchanged API values", async () => {
-  const fetch = mockApi(emptyConfiguration, false);
+  const fetch = mockApi(firewallConfiguration, false);
   const user = userEvent.setup();
   await open(<Firewall />);
   await user.click(screen.getByRole("button", { name: "Добавить правило" }));
@@ -121,7 +130,50 @@ it("saves a new Firewall rule with unchanged API values", async () => {
   await user.click(within(dialog).getByRole("button", { name: "Сохранить" }));
   await waitFor(() => expect(fetch.mock.calls.some(([path]) => path === "/api/draft")).toBe(true));
   const saved = JSON.parse(fetch.mock.calls.find(([path]) => path === "/api/draft")![1].body);
-  expect(saved.firewall_rules[0]).toMatchObject({ name: "allow_web", protocol: "tcp_udp", action: "pass", ingress_zone: "wan" });
+  expect(saved.firewall_rules[0]).toMatchObject({ name: "allow_web", protocol: "tcp_udp", action: "pass", ingress_interface: "eth0" });
+});
+
+it("selects the ingress interface from a dropdown and binds rules to it", async () => {
+  const fetch = mockApi(firewallConfiguration, false);
+  const user = userEvent.setup();
+  await open(<Firewall />);
+  expect(screen.getByRole("tab", { name: "Правила" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.queryByRole("tab", { name: "eth0 — Провайдер" })).toBeNull();
+  expect(screen.queryByRole("tab", { name: "eth1" })).toBeNull();
+  expect(screen.getByText("Правила firewall")).toBeVisible();
+  const picker = screen.getByRole("combobox", { name: "Интерфейс" }) as HTMLSelectElement;
+  expect(picker).toHaveValue("eth0");
+  expect(Array.from(picker.querySelectorAll("option")).map((option) => option.value)).toEqual(["eth0", "eth1"]);
+  await user.selectOptions(picker, "eth1");
+  expect(picker).toHaveValue("eth1");
+  await user.click(screen.getByRole("button", { name: "Добавить правило" }));
+  const dialog = ruleDialog();
+  await user.type(within(dialog).getByLabelText("Имя"), "lan_rule");
+  await user.click(within(dialog).getByRole("button", { name: "Сохранить" }));
+  await waitFor(() => expect(fetch.mock.calls.some(([path]) => path === "/api/draft")).toBe(true));
+  const saved = JSON.parse(fetch.mock.calls.find(([path]) => path === "/api/draft")![1].body);
+  expect(saved.firewall_rules[0]).toMatchObject({ name: "lan_rule", ingress_interface: "eth1" });
+});
+
+it("explains that firewall rules need an assigned interface", async () => {
+  mockApi(emptyConfiguration);
+  await open(<Firewall />);
+  expect(screen.getByText(/Назначьте зону хотя бы одному/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Добавить правило" })).toBeNull();
+});
+
+it("flags rules bound to an unassigned or missing interface and blocks saving", async () => {
+  mockApi({
+    ...firewallConfiguration,
+    firewall_rules: [{
+      name: "orphan", ingress_interface: "eth2", protocol: "any", src: "any", dst: "any",
+      destination_ports: null, action: "pass", order: 0, enabled: true, log: false,
+      counters: { states: 0, packets: 0, bytes: 0 },
+    }],
+  }, false);
+  await open(<Firewall />);
+  expect(screen.getByText(/orphan → eth2/)).toBeVisible();
+  expect(saveButton()).toBeDisabled();
 });
 
 it("validates DHCP lease seconds and saves them through the same draft", async () => {
@@ -188,7 +240,7 @@ it("saves a device reservation in its selected subnet and DNS lists through the 
 });
 
 it("renders an API save error and retains local edits for retry", async () => {
-  mockApi(emptyConfiguration, true, true);
+  mockApi(firewallConfiguration, true, true);
   const user = userEvent.setup();
   await open(<Firewall />);
   await user.click(screen.getByRole("button", { name: "Добавить правило" }));

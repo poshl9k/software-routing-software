@@ -37,9 +37,9 @@ def _version(rules=(), enabled=True):
         update={"tproxy": tproxy})})
 
 
-ALLOW = {"name": "allow", "ingress_zone": "lan", "dst": "zone:wan",
+ALLOW = {"name": "allow", "ingress_interface": "lan0", "dst": "zone:wan",
          "protocol": "tcp", "destination_ports": "19090", "action": "pass", "order": 10}
-BLOCK = {"name": "block", "ingress_zone": "lan", "dst": "zone:wan",
+BLOCK = {"name": "block", "ingress_interface": "lan0", "dst": "zone:wan",
          "protocol": "tcp", "destination_ports": "19090", "action": "block", "order": 0}
 REJECT = dict(BLOCK, name="reject", action="reject")
 

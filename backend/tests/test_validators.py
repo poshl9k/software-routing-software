@@ -8,7 +8,7 @@ from scenarios import scenario
 def test_firewall_tcp_udp_port_validation():
     config = Configuration.model_validate({
         "interfaces": [{"name": "eth0", "zone": "lan"}],
-        "firewall_rules": [{"name": "both", "ingress_zone": "lan", "protocol": "tcp_udp",
+        "firewall_rules": [{"name": "both", "ingress_interface": "eth0", "protocol": "tcp_udp",
                             "destination_ports": "443", "action": "pass"}],
     })
     assert config.firewall_rules[0].protocol == "tcp_udp"
@@ -20,7 +20,7 @@ def test_firewall_tcp_udp_rejects_protocol_specific_port_alias():
         Configuration.model_validate({
             "interfaces": [{"name": "eth0", "zone": "lan"}],
             "aliases": [{"name": "services", "type": "port", "elements": ["tcp/443", "udp/53"]}],
-            "firewall_rules": [{"name": "both", "ingress_zone": "lan", "protocol": "tcp_udp",
+            "firewall_rules": [{"name": "both", "ingress_interface": "eth0", "protocol": "tcp_udp",
                                 "destination_ports": "@services", "action": "pass"}],
         })
 

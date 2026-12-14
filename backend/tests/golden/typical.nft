@@ -9,8 +9,8 @@ table inet vs_router {
         ct state invalid drop
         ct state established,related accept
         iifname { "eth1" } tcp dport 443 counter accept comment "anti_lockout"
-        iifname { "eth1" } meta nfproto ipv4 counter accept comment "lan_allow"
-        iifname { "eth1" } meta nfproto ipv6 counter accept comment "lan_allow"
+        iifname "eth1" meta nfproto ipv4 counter accept comment "lan_allow"
+        iifname "eth1" meta nfproto ipv6 counter accept comment "lan_allow"
         iifname { "eth1" } meta nfproto ipv4 ip saddr { 192.168.10.0/24 } meta l4proto { tcp, udp } th dport 53 counter accept comment "dns_resolver_auto"
     }
     chain forward {
@@ -19,8 +19,8 @@ table inet vs_router {
         oifname != { "eth0", "eth1" } drop
         ct state invalid drop
         ct state established,related accept
-        iifname { "eth1" } meta nfproto ipv4 counter accept comment "lan_allow"
-        iifname { "eth1" } meta nfproto ipv6 counter accept comment "lan_allow"
+        iifname "eth1" meta nfproto ipv4 counter accept comment "lan_allow"
+        iifname "eth1" meta nfproto ipv6 counter accept comment "lan_allow"
     }
     chain prerouting {
         type nat hook prerouting priority dstnat; policy accept;
