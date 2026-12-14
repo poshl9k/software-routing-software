@@ -25,14 +25,14 @@
   border-radius: 10px;
   scroll-padding-block: 124px 8px;
 }
-.routing-surface :is(.routing-group-body,.routing-system-table) table {
+.routing-surface .routing-group-body table {
   min-width: 0;
   width: 100%;
   table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
 }
-.routing-system-table th:first-child { width: 44px; }
+
 .routing-group-body .MuiTableCell-root {
   vertical-align: middle;
   padding: 6px 8px;

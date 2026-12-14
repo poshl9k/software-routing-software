@@ -20,12 +20,16 @@ const diagnostics: Record<string, string> = {
   "routing.no_matches": "В журнале нет записей о совпадениях. Статистика недоступна.",
 };
 
-export function RoutingChecks({ warnings, onClose }: { warnings: OrderWarning[]; onClose: () => void }) {
+export function RoutingChecks({ warnings, hasDevices, hasRules, onClose }: {
+  warnings: OrderWarning[]; hasDevices: boolean; hasRules: boolean; onClose: () => void;
+}) {
   const runtime = useQuery({
     queryKey: queryKeys.routingRuntime(), queryFn: ({ signal }) => api.routingRuntime(signal),
     staleTime: 0, gcTime: 0, retry: false, refetchOnReconnect: false,
   });
   const data = runtime.isError ? undefined : runtime.data;
+  const rules = (data?.rules ?? []).filter(row => hasDevices || row.hits ||
+    !["system:subscriber-peers-reject", "system:inbound-users-reject"].includes(row.name));
   return <Dialog open onClose={onClose} fullWidth maxWidth="md" aria-labelledby="routing-checks-title">
     <DialogTitle id="routing-checks-title">Проверки маршрутизации</DialogTitle>
     <DialogContent>
@@ -35,6 +39,9 @@ export function RoutingChecks({ warnings, onClose }: { warnings: OrderWarning[];
             <Badge tone={warning.tone}>{warning.tone === "red" ? "ошибка" : "внимание"}</Badge>
             <span>{warning.text}</span>
           </li>)}</ul> : <InfoNote>Противоречий не найдено.</InfoNote>}
+        {hasDevices && <InfoNote>Защита устройств абонентов: {hasRules
+          ? "если ни одно правило не подошло, трафик устройства блокируется до конечного выхода."
+          : "без правил маршрутизации системная блокировка не создаётся."}</InfoNote>}
       </PageSection>
       <PageSection title="Состояние маршрутизации" action={<Button disabled={runtime.isFetching}
         onClick={() => void runtime.refetch()}>Обновить</Button>}>
@@ -50,10 +57,10 @@ export function RoutingChecks({ warnings, onClose }: { warnings: OrderWarning[];
           {!data.error && data.sample_lines > 0 && <Typography variant="body2" color="text.secondary" gutterBottom>
             Записей журнала: {data.sample_lines}. Ноль означает, что в этой выборке совпадений не было.
           </Typography>}
-          {data.rules.length > 0 && <DataTable heads={["Правило", "Совпадения", "Последнее совпадение"]}
-            rows={data.rules.map(row => [row.name, row.hits ?? "Нет данных",
+          {rules.length > 0 && <DataTable heads={["Правило", "Совпадения", "Последнее совпадение"]}
+            rows={rules.map(row => [row.name, row.hits ?? "Нет данных",
               row.last_match ? new Date(row.last_match).toLocaleString("ru-RU") : "—"])} />}
-          {!data.rules.length && !data.error && <InfoNote>Нет правил для отображения.</InfoNote>}
+          {!rules.length && !data.error && <InfoNote>Нет правил для отображения.</InfoNote>}
         </>}
       </PageSection>
     </DialogContent>

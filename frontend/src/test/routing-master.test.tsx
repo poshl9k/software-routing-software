@@ -395,11 +395,12 @@ it("criterion_R11_empty_state_prompts_for_the_first_rule_without_sample_rows", a
   expect(screen.queryByText(/example\.org/)).not.toBeInTheDocument();
 });
 
-it("criterion_R12_fail_closed_note_is_visible", async () => {
-  setup();
+it("criterion_R12_fail_closed_note_is_visible_in_checks_when_policy_exists", async () => {
+  setup(guestConfiguration());
   const user = userEvent.setup();
-  await openWizard(user);
-  expect(screen.getByText(/блокируется/)).toBeVisible();
+  await openRules(user);
+  await user.click(screen.getByRole("button", { name: /^Проверки/ }));
+  expect(within(screen.getByRole("dialog")).getByText(/трафик устройства блокируется/)).toBeVisible();
 });
 
 
@@ -580,7 +581,8 @@ it("criterion_S1_order_tab_numbers_rules_across_groups", async () => {
   expect(screen.getByText("№ 2–3")).toBeVisible();
   expect(screen.getByText("2")).toBeVisible();
   expect(screen.getByText("3")).toBeVisible();
-  expect(screen.getByText("Конечный выход")).toBeVisible();
+  expect(screen.queryByText("Конечный выход")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Настройки маршрутизации" })).toBeVisible();
 });
 
 it("criterion_S1_order_tab_warns_about_interleaved_server_rule_and_unusable_exit", async () => {
@@ -1034,8 +1036,8 @@ it("keeps global numbers and the default exit on the summary, with system rows l
   expect(summary).toHaveTextContent("№ 1–2");
   expect(summary).toHaveTextContent("Остальное: через интерфейс vlan3 (Гостевая сеть)");
   expect(summary.closest("tr")).toHaveTextContent("Перехват включён");
-  const html = document.body.innerHTML;
-  expect(html.indexOf("Если ничего не совпало")).toBeGreaterThan(html.lastIndexOf("Группа правил:"));
+  expect(screen.queryByText("Если ничего не совпало")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Системные правила" })).not.toBeInTheDocument();
   await user.click(screen.getAllByRole("button", { name: "Добавить правило" })[0]);
   await user.click(screen.getByRole("button", { name: "Далее" }));
   await user.type(screen.getByLabelText("Свои домены (по одному в строке)"), "extra.test");
@@ -1046,6 +1048,78 @@ it("keeps global numbers and the default exit on the summary, with system rows l
   expect(rows[rows.length - 1]).toContain("системное правило");
   expect(rows.findIndex((text) => text.includes("системное правило")))
     .toBeGreaterThan(rows.findIndex((text) => text.includes("extra.test")));
+});
+
+it.each(["vless_fr", "auto"])("saves final target %s without changing VLAN policies", async (target) => {
+  const cfg = guestConfiguration();
+  const fetch = setup(cfg);
+  const user = userEvent.setup();
+  await openRules(user);
+  await user.click(screen.getByRole("button", { name: "Настройки маршрутизации" }));
+  const dialog = within(screen.getByRole("dialog"));
+  const mode = dialog.getByRole("combobox", { name: "Конечный выход" });
+  expect(mode).toHaveDisplayValue(/группу auto/);
+  await user.selectOptions(mode, "route");
+  const save = dialog.getByRole("button", { name: "Сохранить" });
+  expect(save).toBeDisabled();
+  await user.selectOptions(dialog.getByRole("combobox", { name: "Выход или группа" }), target);
+  await user.click(save);
+  await waitFor(() => expect(savedDraft(fetch).tproxy).toEqual({ ...cfg.tproxy, final: "route", final_outbound: target }));
+  expect(savedDraft(fetch).routing_rules).toEqual(cfg.routing_rules);
+  expect(fetch.mock.calls.some(([path]) => path === "/api/apply")).toBe(false);
+});
+
+it.each(["block", "direct"])("clears the previous named target when saving %s", async (mode) => {
+  const cfg = baseConfiguration();
+  cfg.proxies.groups = [];
+  cfg.tproxy = { ...cfg.tproxy, final: "route", final_outbound: "vless_fr" };
+  const fetch = setup(cfg);
+  const user = userEvent.setup();
+  await openRules(user);
+  await user.click(screen.getByRole("button", { name: "Настройки маршрутизации" }));
+  await user.selectOptions(screen.getByRole("combobox", { name: "Конечный выход" }), mode);
+  await user.click(screen.getByRole("button", { name: "Сохранить" }));
+  await waitFor(() => expect(savedDraft(fetch).tproxy).toMatchObject({ final: mode, final_outbound: null }));
+});
+
+it.each([false, true])("only explains subscriber protection for configured devices: %s", async (devices) => {
+  const cfg = guestConfiguration();
+  if (!devices) cfg.tunnels = [];
+  setup(cfg);
+  const user = userEvent.setup();
+  await openRules(user);
+  expect(screen.queryByText(/Защита устройств абонентов/)).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: /^Проверки/ }));
+  expect(Boolean(screen.queryByText(/Защита устройств абонентов/))).toBe(devices);
+});
+
+it("preserves the final exit selection and shows an error on draft failure", async () => {
+  setup(baseConfiguration(), { saveError: true });
+  const user = userEvent.setup();
+  await openRules(user);
+  await user.click(screen.getByRole("button", { name: "Настройки маршрутизации" }));
+  const dialog = within(screen.getByRole("dialog"));
+  const mode = dialog.getByRole("combobox", { name: "Конечный выход" });
+  await user.selectOptions(mode, "block");
+  await user.click(dialog.getByRole("button", { name: "Сохранить" }));
+  expect(await dialog.findByText(/routing.domain_invalid/)).toBeVisible();
+  expect(mode).toHaveValue("block");
+});
+
+it("disables unavailable proxy targets and cancels without writing a draft", async () => {
+  const cfg = baseConfiguration();
+  cfg.proxies.enabled = false;
+  const fetch = setup(cfg);
+  const user = userEvent.setup();
+  await openRules(user);
+  await user.click(screen.getByRole("button", { name: "Настройки маршрутизации" }));
+  const dialog = within(screen.getByRole("dialog"));
+  const mode = dialog.getByRole("combobox", { name: "Конечный выход" });
+  expect(mode).toHaveDisplayValue("Напрямую");
+  expect(dialog.getByRole("option", { name: "Через выход или группу" })).toBeDisabled();
+  await user.selectOptions(mode, "block");
+  await user.click(dialog.getByRole("button", { name: "Отмена" }));
+  expect(fetch.mock.calls.some(([path]) => path === "/api/draft")).toBe(false);
 });
 
 it("wizard cancel returns to the expanded group and keeps earlier edits", async () => {
@@ -1145,7 +1219,8 @@ it("guards the capture toggle during dirty edits and never saves an unrelated re
   const toggle = screen.getByLabelText(/Перехват выключен.*lan0/);
   await user.click(screen.getByRole("button", { name: "Правило 1 ниже" }));
   expect(toggle).toBeDisabled();
-  expect(screen.getByText(/переключение перехвата заблокировано/)).toBeVisible();
+  expect(screen.getByText(/Сохраните или отмените правки правил/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Настройки маршрутизации" })).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "Отмена" }));
   expect(toggle).toBeEnabled();
   await user.click(toggle);

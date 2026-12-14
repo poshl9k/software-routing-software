@@ -9,7 +9,6 @@
  * document always keeps the raw system names.
  */
 import { useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { queryKeys } from "../query";
@@ -17,6 +16,7 @@ import { displayTitle } from "../labels";
 import { interfaceCaption, tunnelCaption } from "../routingLabels";
 import { hasDestination, insertRoutingRule } from "../routingOrder";
 import { RoutingChecks } from "./RoutingChecks";
+import { finalExit, RoutingSettings } from "./RoutingSettings";
 import { RoutingRuleTable } from "./RoutingRuleTable";
 import { ChoiceCards } from "../components/ChoiceCards";
 import { FlowChain } from "../components/FlowChain";
@@ -35,7 +35,6 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { InfoNote } from "../components/InfoNote";
 import { ErrorNotice } from "../components/ErrorNotice";
 import { DataTable } from "../components/DataTable";
-import type { DataTableRow } from "../components/DataTable";
 import { EmptyState } from "../components/EmptyState";
 import { Card } from "../components/Card";
 import { useConfiguration } from "../state";
@@ -621,18 +620,6 @@ function ExitFields({
 
 /* ------------------------------------------------------------------ */
 
-/** Match the generator's final-outbound selection; never promise direct by default. */
-function finalExit(configuration: Configuration): string {
-  if (configuration.tproxy.final === "block") return "заблокировать";
-  if (configuration.tproxy.final === "route") return configuration.tproxy.final_outbound
-    ? `через выход ${configuration.tproxy.final_outbound}` : "напрямую";
-  if (configuration.proxies.enabled) {
-    const groups = [...configuration.proxies.groups].sort((a, b) => a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0);
-    const group = groups.find((item) => item.type === "selector") ?? groups.find((item) => item.type === "urltest");
-    if (group) return `через группу ${group.tag}`;
-  }
-  return "напрямую";
-}
 
 const stepTitles = ["Шаг 1. Кому маршрутизируем", "Шаг 2. Что маршрутизировать", "Шаг 3. Куда направить", "Шаг 4. Проверка"];
 const stepSubtitles = ["Выберите, чей трафик попадёт под правило", "Домены, сервисы или IPv4-сети — достаточно одного совпадения", "Выберите путь для выбранного трафика", "Проверьте цепочку и порядок перед сохранением"];
@@ -879,7 +866,6 @@ export default function RoutingMasterPage() {
   const editor = useDraftEditor<RoutingRule[]>();
   const [dnsPolicyOpen, setDnsPolicyOpen] = useState(false);
   const [checksOpen, setChecksOpen] = useState(false);
-  const [systemInfoOpen, setSystemInfoOpen] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [step, setStep] = useState<WizardStep>(0);
   const [rule, setRule] = useState<RoutingRule>(() => emptyRule());
@@ -1006,15 +992,11 @@ export default function RoutingMasterPage() {
     const catalogServices = catalog.data?.services ?? [];
     void editor.save((items) => withDeclaredSources(items, configuration, catalogServices));
   };
-  const final = finalExit(configuration);
+
   const groups = segmentGroups(configuration, rules);
   const warnings = orderWarnings(configuration, rules);
   const dnsDenied = dnsDeniedSegments(configuration);
-  const systemCells: ReactNode[][] = [
-    ["—", "Защита устройств абонентов", "заблокировать"],
-    ["—", "Конечный выход", final],
-  ];
-  const systemRows: DataTableRow[] = systemCells;
+  const hasDevices = peers.length > 0 || !!configuration.inbounds?.some(input => input.users.length > 0);
   // The wizard preview uses the same insertion as save; system rows always
   // come after user rules (ADR-0019: server subject has no source matcher).
   const previewRules = wizardValid && step === 3
@@ -1031,13 +1013,14 @@ export default function RoutingMasterPage() {
       <Typography variant="body2" color="text.secondary" className="routing-subtitle">
         Правила проверяются сверху вниз до первого совпадения.
       </Typography>
+      {!readOnly && <RoutingSettings configuration={configuration} disabled={disabled || editor.isEdit} />}
       <Button aria-haspopup="dialog" onClick={() => setChecksOpen(true)}>
         Проверки{warnings.length > 0 ? ` (${warnings.length})` : ""}
       </Button>
       {!readOnly && <Button disabled={disabled} variant="contained" onClick={() => openWizard()}>Добавить правило</Button>}
     </div>
     {editor.isEdit && !wizardOpen && <InfoNote severity="warning">
-      Пока есть несохранённые изменения, переключение перехвата заблокировано.
+      Сохраните или отмените правки правил, чтобы изменить перехват или конечный выход.
     </InfoNote>}
     {groups.length ? <RoutingRuleTable groups={groups} rules={rules} editing={editor.isEdit} disabled={disabled}
       exitText={(item) => exitLabelFor(item.exit, configuration)} destinationText={destinationLabel}
@@ -1076,15 +1059,8 @@ export default function RoutingMasterPage() {
     }} /> : <Card title="Правила">
       <EmptyState>Правил маршрутизации пока нет. Добавьте первое правило — оно появится в группе своего входа.</EmptyState>
     </Card>}
-    <Card title="Если ничего не совпало"
-      action={<Button onClick={() => setSystemInfoOpen(true)}>Системные правила</Button>}>
-      <div className="routing-system-table"><DataTable heads={["#", "Что", "Куда"]} rows={systemRows} /></div>
-      <Typography variant="body2" color="text.secondary" className="routing-subtitle">
-        Защита устройств абонентов без совпадения блокируется; остальной трафик идёт к конечному выходу.
-        Системные строки выполняются после всех пользовательских правил и не редактируются.
-      </Typography>
-    </Card>
-    {checksOpen && <RoutingChecks warnings={warnings} onClose={() => setChecksOpen(false)} />}
+    {checksOpen && <RoutingChecks warnings={warnings} hasDevices={hasDevices} hasRules={rules.length > 0}
+      onClose={() => setChecksOpen(false)} />}
     {editor.isEdit && <EditorFooter saving={editor.saving} valid={pageValid && !readOnly}
       cancel={editor.cancel} save={save} />}
 
@@ -1105,12 +1081,7 @@ export default function RoutingMasterPage() {
                 { text: subjectLabel(rule.subject, configuration) }, { text: "перехват sing-box" },
                 { text: destinationLabel(rule), tone: "purple" }, { text: exitLabelFor(rule.exit, configuration), tone: rule.exit.kind === "block" ? "red" : "green" },
               ]} />
-              <FlowChain label="Трафик без совпадения" items={[
-                { text: "Устройства без совпадения" }, { text: "заблокировать", tone: "red" },
-              ]} />
-              <FlowChain label="Остальной трафик" items={[
-                { text: "Остальной трафик" }, { text: "оставшиеся правила" }, { text: final },
-              ]} />
+
               <Typography variant="body2" color="text.secondary">
                 Всё, что ниже, — правила в порядке применения после сохранения. Первое совпадение выигрывает.
               </Typography>
@@ -1142,12 +1113,11 @@ export default function RoutingMasterPage() {
             rows={[
               ...previewRules.map((item, index) => [String(index + 1), `${item.name} · ${subjectLabel(item.subject, configuration)}`,
                 destinationLabel(item), exitLabelFor(item.exit, configuration)]),
-              ...systemCells.map((row) => [<Badge key="sys" tone="purple">системное правило</Badge>, ...row.slice(1)]),
+              [<Badge key="final" tone="purple">системное правило</Badge>, "Конечный выход",
+                hasDevices ? "Нет совпадения, кроме устройств абонентов" : "Нет совпадения", finalExit(configuration)],
             ]} /></div>
           {!previewRules.length && <EmptyState>Правил маршрутизации пока нет. Создайте первое правило.</EmptyState>}
-          <Typography variant="body2" color="text.secondary" className="routing-subtitle">
-            Защита устройств абонентов без совпадения действует блокировка; остальной трафик идёт по правилам и конечному выходу.
-          </Typography>
+
         </Card>
       </DialogContent>
     </Dialog>
@@ -1167,15 +1137,7 @@ export default function RoutingMasterPage() {
           editor.setValue(next); setEditingIndex(null); resetWizard();
         }} />
     </Dialog>
-    <Dialog open={systemInfoOpen} onClose={() => setSystemInfoOpen(false)} fullWidth maxWidth="sm" aria-labelledby="routing-system-title">
-      <DialogTitle id="routing-system-title">После всех правил</DialogTitle>
-      <DialogContent>
-        <Typography variant="body2">
-          Для устройств абонентов без совпадения действует блокировка. Остальной трафик использует конечный выход — {final}.
-        </Typography>
-      </DialogContent>
-      <EditorFooter saving={false} valid cancel={() => setSystemInfoOpen(false)} save={() => setSystemInfoOpen(false)} saveLabel="Закрыть" />
-    </Dialog>
+
     <ConfirmDialog open={!!deleting} title={`Удалить правило ${deleting?.name ?? ""}?`}
       body="Правило будет удалено из рабочей копии. Изменения действуют только после сохранения и применения."
       confirmLabel="Удалить" cancelLabel="Отмена" danger
