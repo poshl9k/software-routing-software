@@ -110,6 +110,16 @@
 .rule-after td { box-shadow: inset 0 -3px var(--vs-accent-hover); }
 .rule-landing { position: absolute; inset: 0; z-index: 1; background: var(--vs-surface); color: var(--vs-text); display: grid; place-items: center; }
 .routing-group-body .rule-details td { padding: 10px 12px; background: var(--vs-panel); }
+.segment-policy { padding: 8px 0; min-width: 0; }
+.segment-policy .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.segment-policy .MuiAccordionSummary-content::before {
+  content: ""; width: 7px; height: 7px; margin: auto 12px auto 0;
+  border-right: 1px solid currentColor; border-bottom: 1px solid currentColor; transform: rotate(-45deg);
+}
+.segment-policy [aria-expanded=true] .MuiAccordionSummary-content::before { transform: rotate(45deg); }
+@container (max-width: 540px) {
+  .segment-policy .form-grid { grid-template-columns: minmax(0, 1fr); }
+}
 .routing-group-body button:focus-visible { outline: 2px solid var(--vs-accent-hover); outline-offset: -2px; }
 @container (max-width: 690px) {
   .rule-group { flex-wrap: wrap; gap: 0; padding-right: 0; }

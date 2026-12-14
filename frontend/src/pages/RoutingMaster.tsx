@@ -38,7 +38,7 @@ import { DataTable } from "../components/DataTable";
 import { EmptyState } from "../components/EmptyState";
 import { Card } from "../components/Card";
 import { useConfiguration } from "../state";
-import { SegmentEditor } from "./SegmentEditor";
+import { SegmentEditor, validSegmentExit } from "./SegmentEditor";
 import { DnsPolicyDialog } from "./TProxyDnsPolicy";
 import { useDraftEditor } from "../hooks/useDraftEditor";
 import { nameValid, addressValid, domainValid } from "../components/validators";
@@ -125,7 +125,7 @@ interface SubjectInterface {
   addresses: string[];
 }
 
-interface ExitChoices {
+export interface ExitChoices {
   interfaces: { value: string; label: string }[];
   sourceAddresses: { value: string; label: string }[];
   outbounds: { value: string; label: string }[];
@@ -870,7 +870,6 @@ export default function RoutingMasterPage() {
   const [step, setStep] = useState<WizardStep>(0);
   const [rule, setRule] = useState<RoutingRule>(() => emptyRule());
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
-  const [editingSegment, setEditingSegment] = useState<SegmentGroup | null>(null);
   const [deleting, setDeleting] = useState<{ index: number; name: string } | null>(null);
   const [captureBusy, setCaptureBusy] = useState(false);
   const [captureError, setCaptureError] = useState<unknown>(null);
@@ -905,7 +904,7 @@ export default function RoutingMasterPage() {
     domainListValid(rule.domain_suffix) && domainListValid(rule.domain_exact) && cidrListValid(rule.ip_cidr);
   const stepValid = [validSubject, validDestination, exitComplete(rule.exit), nameValid(rule.name)][step];
   const unique = !rules.some((item) => item.name === rule.name);
-  const pageValid = rules.every((item, index) => ruleComplete(item) && rules.findIndex((other) => other.name === item.name) === index);
+  const pageValid = rules.every((item, index) => ruleComplete(item) && validSegmentExit(item) && rules.findIndex((other) => other.name === item.name) === index);
   const wizardValid = validSubject && ruleComplete(rule) && unique && pageValid;
   const resetWizard = () => {
     setStep(0);
@@ -993,6 +992,8 @@ export default function RoutingMasterPage() {
     void editor.save((items) => withDeclaredSources(items, configuration, catalogServices));
   };
 
+  const editRule = (index: number) => { setRule({ ...rules[index] }); setEditingIndex(index); };
+  const deleteRule = (index: number) => setDeleting({ index, name: rules[index].name });
   const groups = segmentGroups(configuration, rules);
   const warnings = orderWarnings(configuration, rules);
   const dnsDenied = dnsDeniedSegments(configuration);
@@ -1004,8 +1005,6 @@ export default function RoutingMasterPage() {
 
   return <RoutingSurface>
     <DnsPolicyDialog open={dnsPolicyOpen} onClose={() => setDnsPolicyOpen(false)} />
-    <SegmentEditor configuration={configuration} group={editingSegment} disabled={disabled}
-      onClose={() => setEditingSegment(null)} />
     <ErrorNotice error={routingErrorText(apiError)} />
     <ErrorNotice error={routingErrorText(editor.error)} />
     <ErrorNotice error={routingErrorText(captureError)} />
@@ -1025,8 +1024,10 @@ export default function RoutingMasterPage() {
     {groups.length ? <RoutingRuleTable groups={groups} rules={rules} editing={editor.isEdit} disabled={disabled}
       exitText={(item) => exitLabelFor(item.exit, configuration)} destinationText={destinationLabel}
       onChange={(next) => next === null ? editor.cancel() : editor.setValue(next)} onCapture={setCapture}
-      onEdit={(index) => { setRule({ ...rules[index] }); setEditingIndex(index); }}
-      onDelete={(index) => setDeleting({ index, name: rules[index].name })}
+      onEdit={editRule} onDelete={deleteRule}
+      policy={readOnly ? undefined : group => <SegmentEditor group={group} configuration={configuration}
+        choices={choices} rules={rules} disabled={disabled} onChange={editor.setValue}
+        onEdit={editRule} onDelete={deleteRule} />}
       details={(group) => {
       const captureName = group.subject.kind === "interface" ? group.subject.interface : undefined;
       const nameSet = new Set(group.rules.map((item) => item.rule.name));
@@ -1035,9 +1036,6 @@ export default function RoutingMasterPage() {
         {inline.map((warning) => <InfoNote key={warning.text} severity={warning.tone === "red" ? "warning" : "info"}>
           {warning.text}
         </InfoNote>)}
-        {captureName && !group.captured && <InfoNote severity="warning">
-          Перехват этого сегмента выключен — правила сохранены, но не действуют.
-        </InfoNote>}
         {captureName && group.captured && dnsDenied.has(captureName) && <InfoNote severity="warning">
           Сеть сегмента не разрешена резолверу (dns.access_control): клиенты получат отказ DNS.
           <Button onClick={() => setDnsPolicyOpen(true)} disabled={disabled}>Настроить DNS-политику</Button>
@@ -1053,7 +1051,6 @@ export default function RoutingMasterPage() {
         <FormActions>
           {!readOnly && <Button disabled={disabled} onClick={() => openWizard(group.subject)}>
             Добавить в {group.unbounded ? "общие правила" : group.title}</Button>}
-          {!readOnly && <Button disabled={disabled || editor.isEdit} onClick={() => setEditingSegment(group)}>Изменить политику</Button>}
         </FormActions>
       </>;
     }} /> : <Card title="Правила">

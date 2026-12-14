@@ -22,6 +22,7 @@ type Props = {
   onCapture: (name: string, value: boolean) => void;
   onEdit: (index: number) => void;
   onDelete: (index: number) => void;
+  policy?: (group: SegmentGroup) => ReactNode;
   details: (group: SegmentGroup) => ReactNode;
 };
 
@@ -42,7 +43,7 @@ function destination(rule: RoutingRule, full: string) {
 type Move = { previous: RoutingRule[] | null; result: RoutingRule[]; from: number; to: number };
 
 export function RoutingRuleTable({ groups, rules, editing, disabled, exitText, destinationText,
-  onChange, onCapture, onEdit, onDelete, details }: Props) {
+  onChange, onCapture, onEdit, onDelete, policy, details }: Props) {
   const [expanded, setExpanded] = useState<string[]>([]);
   const [search, setSearch] = useState("");
   const [moves, setMoves] = useState<Move[]>([]);
@@ -107,7 +108,10 @@ export function RoutingRuleTable({ groups, rules, editing, disabled, exitText, d
       </div>,
     ] });
     if (!open) continue;
+    // Search always shows matching rows, never a partial policy editor.
+    const inline = !term && name && policy && (!rest || rest === group.rules.at(-1));
     for (const { rule, index } of visible) {
+      if (inline && rest?.index === index) continue;
       const [type, text] = destination(rule, destinationText(rule));
       const movable = !locked && (canMoveRoutingRule(rules, index, 1) || canMoveRoutingRule(rules, index, -1));
       const target = drag.to === index && drag.from !== null && drag.from !== index;
@@ -136,7 +140,10 @@ export function RoutingRuleTable({ groups, rules, editing, disabled, exitText, d
           </div>,
         ] });
     }
-    rows.push({ key: `details:${key}`, className: "rule-details", span: true, cells: [details(group)] });
+    rows.push({ key: `details:${key}`, className: "rule-details", span: true, cells: [<>
+      {inline && policy?.(group)}
+      {details(group)}
+    </>] });
   }
   const anyOpen = groups.some(({ key }) => expanded.includes(key));
   return <div ref={root} className="routing-group-body">

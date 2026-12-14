@@ -1,276 +1,140 @@
-/**
- * One segment's policy, edited as a list: what goes where, in the order the
- * engine evaluates it, with "everything else" always last.
- *
- * The panel stores one flat `routing_rules` list; this editor only owns the
- * slice that belongs to one subject. Reordering stays inside the segment, so a
- * segment can never silently jump ahead of another one's rules.
- */
-import { useState } from "react";
-import { Button, Dialog, DialogContent, DialogTitle } from "@mui/material";
-import type { Configuration, RoutingExit, RoutingRule, RoutingSubject } from "../types";
-import { interfaceCaption, tunnelCaption } from "../routingLabels";
-import { canMoveRoutingRule, hasDestination, isCatchAll } from "../routingOrder";
-import { DataTable } from "../components/DataTable";
+import { useId, useState } from "react";
+import { Button } from "@mui/material";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import { DeleteButton } from "../components/DeleteButton";
-import { EditorFooter } from "../components/EditorShell";
-import { ErrorNotice } from "../components/ErrorNotice";
-import { InfoNote } from "../components/InfoNote";
-import { PageSection } from "../components/PageSection";
-import { Select } from "../components/Select";
+import { ExpertDisclosure } from "../components/ExpertDisclosure";
 import { Field } from "../components/Field";
+import { FormActions, FormGrid } from "../components/Form";
+import { Select } from "../components/Select";
 import { addressValid } from "../components/validators";
-import { useDraftEditor } from "../hooks/useDraftEditor";
-import { useConfiguration } from "../state";
-import type { SegmentGroup } from "./RoutingMaster";
-import { destinationLabel, exitLabelFor } from "./RoutingMaster";
+import { isCatchAll } from "../routingOrder";
+import type { Configuration, RoutingExit, RoutingRule } from "../types";
+import type { ExitChoices, SegmentGroup } from "./RoutingMaster";
 
-/** The catch-all rule: no destination matcher, IPv4 default only. */
-const CATCH_ALL = "0.0.0.0/0";
+function exitKey(exit: RoutingExit) {
+  switch (exit.kind) {
+    case "interface": return `interface:${exit.interface}`;
+    case "tunnel": return `tunnel:${exit.name}`;
+    case "group": case "outbound": return `${exit.kind}:${exit.tag}`;
+    default: return exit.kind;
+  }
+}
 
-export function SegmentEditor({ configuration, group, disabled, onClose }: {
+export function validSegmentExit(rule: RoutingRule) {
+  const { exit } = rule;
+  if (rule.subject.kind !== "interface" || !isCatchAll(rule) || exit.kind !== "interface") return true;
+  return (!exit.source || (addressValid(exit.source) && !!exit.gateway)) &&
+    (!exit.gateway || addressValid(exit.gateway));
+}
+
+type Preset = { title: string; rest?: RoutingExit; ru?: RoutingExit };
+
+/** Edit the page's working copy, never a second draft or a copy of the ordering. */
+export function SegmentEditor({ configuration, choices, group, rules, disabled, onChange, onEdit, onDelete }: {
   configuration: Configuration;
-  group: SegmentGroup | null;
+  choices: ExitChoices;
+  group: SegmentGroup;
+  rules: RoutingRule[];
   disabled: boolean;
-  onClose: () => void;
+  onChange: (rules: RoutingRule[]) => void;
+  onEdit: (index: number) => void;
+  onDelete: (index: number) => void;
 }) {
-  const { saveDraft, setNotice } = useConfiguration();
-  const editor = useDraftEditor<RoutingRule[]>();
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<unknown>(null);
-  const rules = editor.value ?? [];
-  const segmentName = group?.subject.kind === "interface"
-    ? group.subject.interface ?? "segment"
-    : group?.subject.kind === "device"
-      ? group.subject.peer ?? "device"
-      : "server";
-  const clientTunnels = (configuration.tunnels ?? [])
-    .filter((tunnel) => tunnel.role === "client")
-    .map((tunnel) => ({ value: tunnel.name, label: tunnelCaption(configuration, tunnel.name) }));
-  // An exit is a link with its own address: the operator may pick a WAN uplink
-  // (vip1/vip2 here), not only a LAN-side segment address.
-  const exitInterfaces = (configuration.interfaces ?? [])
-    .filter((item) => (item.addresses ?? []).length > 0)
-    .map((item) => ({ value: item.name, label: interfaceCaption(configuration, item.name) }));
-  const sourceAddresses = [...new Map((configuration.interfaces ?? []).flatMap((item) =>
-    (item.addresses ?? []).map((address) => {
-      const ip = address.split("/")[0];
-      return [ip, {
-        value: ip,
-        label: `${address} — ${interfaceCaption(configuration, item.name)}`,
-      }] as const;
-    }))).values()];
-
-  const begin = () => editor.begin(group?.rules.map((entry) => entry.rule) ?? []);
-  const open = group !== null;
-  const setRules = (next: RoutingRule[]) => editor.setValue(next);
-
-  const move = (index: number, delta: -1 | 1) => {
-    if (!canMoveRoutingRule(rules, index, delta)) return;
-    const target = index + delta;
-    const next = [...rules];
-    [next[index], next[target]] = [next[target], next[index]];
-    setRules(next);
-  };
-
-  const withSubject = (name: string, exit: RoutingExit, ip: string[]): RoutingRule => ({
-    name, subject: group?.subject as RoutingSubject, ip_cidr: ip,
-    domain_suffix: [], domain_exact: [], rule_sets: [], exit,
+  const listId = useId();
+  const [pending, setPending] = useState<Preset | null>(null);
+  if (group.subject.kind !== "interface") return null;
+  const name = group.subject.interface;
+  const last = group.rules.at(-1)!;
+  const rest = isCatchAll(last.rule) ? last.rule : undefined;
+  const link = rest?.exit.kind === "interface" ? rest.exit : null;
+  const direct: RoutingExit = { kind: "direct" };
+  const tunnels = choices.clientTunnels.map(({ value, label }) => {
+    const tunnel = configuration.tunnels.find(item => item.name === value);
+    const source = configuration.interfaces.find(item => item.name === tunnel?.interface)
+      ?.addresses.find(address => !address.includes(":"))?.split("/")[0];
+    return { label: `Туннель ${label}`, exit: { kind: "tunnel", name: value, source } as const };
   });
-
-  const tunnelExit = (name: string): RoutingExit => {
-    const tunnel = (configuration.tunnels ?? []).find((item) => item.name === name);
-    const link = tunnel && (configuration.interfaces ?? []).find((item) => item.name === tunnel.interface);
-    const source = link?.addresses?.[0]?.split("/")[0];
-    return { kind: "tunnel", name, ...(source ? { source } : {}) };
-  };
-
-  const nextRestRule = (): RoutingRule => {
-    const tunnel = clientTunnels[0]?.value;
-    const ru = exitInterfaces[0]?.value;
-    const exit: RoutingExit = tunnel ? tunnelExit(tunnel)
-      : ru ? { kind: "interface", interface: ru } : { kind: "direct" };
-    return withSubject(`${segmentName}_rest`, exit, [CATCH_ALL]);
-  };
-
-  const applyPreset = (preset: "ru-then-tunnel" | "blocked-only" | "all-tunnel" | "all-ru") => {
-    const tunnel = clientTunnels[0]?.value;
-    const ru = exitInterfaces[0]?.value;
-    const ruExit: RoutingExit = ru
-      ? { kind: "interface", interface: ru }
-      : { kind: "direct" };
-    const tunnelExitRule: RoutingExit = tunnel
-      ? tunnelExit(tunnel)
-      : { kind: "direct" };
-    const rest = withSubject(`${segmentName}_rest`, preset === "all-ru" ? ruExit
-      : preset === "blocked-only" ? (tunnelExitRule) : tunnelExitRule, [CATCH_ALL]);
-    const ruSet = [...new Set([
-      ...(configuration.rule_sets ?? []).map((source) => source.name),
-      ...rules.flatMap((rule) => rule.rule_sets),
-    ])].find((name) => /ru/i.test(name));
-    if (preset === "all-tunnel" || preset === "all-ru") {
-      setRules([rest]);
-      return;
-    }
-    if (!ruSet) {
-      setError(new Error("Нет объявленного источника РФ-списка: добавьте его на вкладке «Источники списков»."));
-      return;
-    }
-    const ruRule: RoutingRule = {
-      ...withSubject(`${segmentName}_ru`, preset === "ru-then-tunnel" ? ruExit : { kind: "direct" }, []),
-      rule_sets: [ruSet],
-    };
-    setRules([ruRule, rest]);
-  };
-
-  const restRule = rules.length > 0 && isCatchAll(rules[rules.length - 1]) ? rules[rules.length - 1] : null;
-  const restInterfaceExit = restRule?.exit.kind === "interface" ? restRule.exit : null;
-  const problems: string[] = [];
-  rules.forEach((rule) => {
-    if (!hasDestination(rule)) problems.push(`Правило «${rule.name}» без назначения.`);
-    const exit = rule.exit;
-    if (exit.kind === "tunnel" && !clientTunnels.some((item) => item.value === exit.name)) {
-      problems.push(`Правило «${rule.name}»: туннель ${exit.name} не клиентский или не объявлен.`);
-    }
-  });
-  if (!restRule) problems.push("Последним должно идти правило «Всё остальное» (0.0.0.0/0).");
-  if (restInterfaceExit?.source && !addressValid(restInterfaceExit.source))
-    problems.push("Адрес-источник выхода указан неверно.");
-  if (restInterfaceExit?.gateway && !addressValid(restInterfaceExit.gateway))
-    problems.push("Шлюз выхода указан неверно.");
-  if (restInterfaceExit?.source && !restInterfaceExit.gateway)
-    problems.push("При адресе-источнике нужен шлюз вышестоящего роутера.");
-  const setRestExit = (exit: RoutingExit) => setRules(
-    rules.map((rule, index) => index === rules.length - 1 ? { ...rule, exit } : rule));
-  const valid = !!group && problems.length === 0;
-
-  const save = async () => {
-    if (!group || !valid) return;
-    const others = configuration.routing_rules
-      .map((rule, index) => ({ rule, index }))
-      .filter(({ index }) => !group.rules.some((entry) => entry.index === index))
-      .map(({ rule }) => rule);
-    // Keep the segment where its first rule used to be, so moving rules inside
-    // one segment never reorders the others.
-    const anchor = group.rules.length ? group.rules[0].index : configuration.routing_rules.length;
-    const merged = [...others.slice(0, anchor), ...rules, ...others.slice(anchor)];
-    setSaving(true);
-    setError(null);
-    try {
-      await saveDraft({ ...configuration, routing_rules: merged });
-      setNotice("Изменения сохранены. Примените их после проверки.");
-      editor.cancel();
-      onClose();
-    } catch (err) {
-      setError(err);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Dialog open={open} onClose={saving ? undefined : () => { editor.cancel(); onClose(); }} fullWidth maxWidth="md">
-      <DialogTitle>Сегмент: {group?.title ?? ""}</DialogTitle>
-      <DialogContent>
-        <ErrorNotice error={error ?? editor.error} />
-        {group && !editor.isEdit && (
-          <PageSection title="Правила сегмента">
-            <InfoNote>
-              Порядок внутри сегмента задаёт приоритет: первое совпавшее правило выигрывает.
-              «Всё остальное» должно стоять последним.
-            </InfoNote>
-            <Button disabled={disabled} onClick={begin}>Изменить политику сегмента</Button>
-          </PageSection>
-        )}
-        {editor.isEdit && (
-          <>
-            <PageSection title="Правила сегмента">
-              <DataTable heads={["№", "Что", "Куда", "Действия"]}
-                rows={rules.map((rule, index) => [
-                  String(index + 1),
-                  destinationLabel(rule),
-                  exitLabelFor(rule.exit, configuration),
-                  <div className="row-actions" key={`${rule.name}-${index}`}>
-                    <Button disabled={!canMoveRoutingRule(rules, index, -1)} aria-label={`Выше ${index + 1}`} onClick={() => move(index, -1)}>↑</Button>
-                    <Button disabled={!canMoveRoutingRule(rules, index, 1)} aria-label={`Ниже ${index + 1}`} onClick={() => move(index, 1)}>↓</Button>
-                    <DeleteButton label={`Удалить правило ${index + 1}`}
-                      onClick={() => setRules(rules.filter((_, i) => i !== index))} />
-                  </div>,
-                ])}
-                empty={<InfoNote>В сегменте нет правил — начните с пресета ниже.</InfoNote>} />
-            </PageSection>
-            <PageSection title="Всё остальное">
-              {restRule ? <>
-                <Select label="Выход для остального трафика" value={restRule.exit.kind === "tunnel"
-                  ? `tunnel:${restRule.exit.name}` : restRule.exit.kind === "interface"
-                    ? restRule.exit.interface ?? "" : restRule.exit.kind}
-                  options={[
-                    { value: "direct", label: "Напрямую (по маршруту)" },
-                    ...clientTunnels.map((item) => ({ value: `tunnel:${item.value}`, label: `Туннель ${item.label}` })),
-                    ...exitInterfaces.map((item) => ({ value: item.value, label: `Интерфейс ${item.label}` })),
-                  ]}
-                  onChange={(value) => {
-                    const exit: RoutingExit = value.startsWith("tunnel:")
-                      ? tunnelExit(value.slice(7))
-                      : value === "direct" ? { kind: "direct" } : { kind: "interface", interface: value };
-                    setRules(rules.map((rule, index) => index === rules.length - 1 ? { ...rule, exit } : rule));
-                  }} />
-                {restInterfaceExit && <>
-                  <>
-                    <Field label="Адрес-источник" value={restInterfaceExit.source ?? ""}
-                      valid={!restInterfaceExit.source || addressValid(restInterfaceExit.source)}
-                      hint="Выберите адрес панели или введите IP вручную (без маски)"
-                      inputProps={{ list: "segment-source-addresses" }}
-                      autoComplete="off"
-                      onChange={(value) => setRestExit({ kind: "interface",
-                        interface: restInterfaceExit.interface ?? "",
-                        ...(value.trim() ? { source: value.trim() } : {}),
-                        ...(restInterfaceExit.gateway ? { gateway: restInterfaceExit.gateway } : {}) })} />
-                    <datalist id="segment-source-addresses">
-                      {sourceAddresses.map((address) => (
-                        <option key={address.value} value={address.value} label={address.label} />
-                      ))}
-                    </datalist>
-                  </>
-                  <Field label="Шлюз" value={restInterfaceExit.gateway ?? ""}
-                    valid={!restInterfaceExit.gateway || addressValid(restInterfaceExit.gateway)}
-                    hint="Адрес вышестоящего роутера в подсети интерфейса"
-                    onChange={(value) => setRestExit({ kind: "interface",
-                      interface: restInterfaceExit.interface ?? "",
-                      ...(restInterfaceExit.source ? { source: restInterfaceExit.source } : {}),
-                      ...(value.trim() ? { gateway: value.trim() } : {}) })} />
-                </>}
-                <InfoNote>«Всё остальное» всегда последнее: правило с 0.0.0.0/0 без доменных условий.</InfoNote>
-              </> : <InfoNote severity="warning">
-                Нет правила «Всё остальное» — трафик без совпадения останется без политики сегмента.
-                Добавьте его, чтобы сегмент был описан полностью.
-                <Button disabled={disabled} onClick={() => setRules([...rules, nextRestRule()])}>
-                  Добавить «Всё остальное»
-                </Button>
-              </InfoNote>}
-            </PageSection>
-            <PageSection title="Пресеты">
-              <div className="row-actions">
-                <Button onClick={() => applyPreset("ru-then-tunnel")}>РФ напрямую, остальное в туннель</Button>
-                <Button onClick={() => applyPreset("blocked-only")}>Только РФ-список в РФ-выход, остальное в туннель</Button>
-                <Button onClick={() => applyPreset("all-tunnel")}>Весь сегмент в туннель</Button>
-                <Button onClick={() => applyPreset("all-ru")}>Весь сегмент напрямую</Button>
-              </div>
-              <InfoNote>
-                Пресет заменяет правила этого сегмента и использует первые объявленные выходы:
-                туннель — {clientTunnels[0]?.label ?? "не объявлен"}, РФ-интерфейс — {exitInterfaces[0]?.label ?? "напрямую"}.
-                Проверьте результат перед сохранением.
-              </InfoNote>
-            </PageSection>
-            {problems.length > 0 && (
-              <InfoNote severity="warning">{problems.join(" ")}</InfoNote>
-            )}
-            <EditorFooter saving={saving} valid={valid}
-              cancel={() => { editor.cancel(); onClose(); }}
-              save={() => void save()} />
-          </>
-        )}
-      </DialogContent>
-    </Dialog>
-  );
+  const interfaces = choices.interfaces.filter(({ value }) =>
+    configuration.interfaces.some(item => item.name === value && item.addresses.length));
+  const targets: { label: string; exit: RoutingExit }[] = [
+    { label: "Напрямую", exit: direct }, { label: "Заблокировать", exit: { kind: "block" } },
+    ...tunnels,
+    ...interfaces.map(item => ({ label: `Интерфейс ${item.label}`, exit: { kind: "interface", interface: item.value } as const })),
+    ...choices.outbounds.map(item => ({ label: `Прокси ${item.label}`, exit: { kind: "outbound", tag: item.value } as const })),
+    ...choices.groups.map(item => ({ label: `Группа ${item.label}`, exit: { kind: "group", tag: item.value } as const })),
+  ];
+  const selected = rest ? exitKey(rest.exit) : "";
+  const options = targets.map(({ label, exit }) => ({ label, value: exitKey(exit) }));
+  if (selected && !options.some(item => item.value === selected)) {
+    options.push({ label: `Недоступен: ${selected}`, value: selected });
+  }
+  const own = new Set(group.rules.map(entry => entry.index));
+  const others = rules.filter((_, index) => !own.has(index));
+  function makeRule(exit: RoutingExit, list?: string): RoutingRule {
+    const base = `${name}_${list ? "ru" : "rest"}`.replace(/[^a-zA-Z0-9_]/g, "_").replace(/^[^a-zA-Z]/, "r_");
+    const taken = new Set((list ? others : rules.filter(item => item !== rest)).map(item => item.name));
+    let id = base;
+    for (let n = 2; taken.has(id); n++) id = `${base}_${n}`;
+    return { name: id, subject: group.subject, exit, domain_suffix: [], domain_exact: [],
+      ip_cidr: list ? [] : ["0.0.0.0/0"], rule_sets: list ? [list] : [] };
+  }
+  function setExit(exit: RoutingExit) {
+    const next = rules.slice();
+    if (rest) next[last.index] = { ...rest, exit };
+    else next.splice(last.index + 1, 0, makeRule(exit));
+    onChange(next);
+  }
+  const ruList = configuration.rule_sets.find(item => /(^|[-_])ru($|[-_])/i.test(item.name));
+  const wan = interfaces.find(item => configuration.interfaces.some(i => i.name === item.value && i.zone === "wan"));
+  const tunnel = tunnels.find(item => item.exit.source);
+  const presets: Preset[] = [
+    { title: "Весь трафик напрямую", rest: direct },
+    { title: "Весь трафик через туннель", rest: tunnel?.exit },
+    { title: "РФ напрямую, остальное через туннель", ru: direct, rest: ruList && tunnel?.exit },
+    { title: "РФ через WAN, остальное через туннель", ru: wan && { kind: "interface", interface: wan.value },
+      rest: wan && ruList && tunnel?.exit },
+  ];
+  function replaceRules() {
+    if (disabled || !pending?.rest || (pending.ru && !ruList)) return;
+    const replacement = [makeRule(pending.rest)];
+    if (pending.ru && ruList) replacement.unshift(makeRule(pending.ru, ruList.name));
+    const anchor = group.rules[0].index;
+    onChange([...others.slice(0, anchor), ...replacement, ...others.slice(anchor)]);
+    setPending(null);
+  }
+  const labelFor = (exit: RoutingExit) => options.find(item => item.value === exitKey(exit))?.label;
+  return <div className="segment-policy" role="group" aria-label={`Политика ${group.title}`}>
+    <FormGrid>
+      <Select label="Остальной трафик" value={selected} disabled={disabled} options={options}
+        placeholder={!rest ? { label: "Нет правила", disabled: true } : undefined}
+        onChange={value => {
+          const target = targets.find(item => exitKey(item.exit) === value);
+          if (target) setExit(target.exit);
+        }} />
+      {rest && <FormActions>
+        <Button disabled={disabled} onClick={() => onEdit(last.index)}>Изменить правило № {last.index + 1}</Button>
+        <DeleteButton disabled={disabled} label={`Удалить правило ${rest.name}`} onClick={() => onDelete(last.index)} />
+      </FormActions>}
+      {link && <>
+        <Field label="Адрес-источник" disabled={disabled} value={link.source ?? ""} autoComplete="off"
+          valid={!link.source || addressValid(link.source)} inputProps={{ list: listId }}
+          hint={link.source && !addressValid(link.source) ? "Укажите IP без маски" : undefined}
+          onChange={value => setExit({ ...link, source: value.trim() || undefined })} />
+        <datalist id={listId}>{choices.sourceAddresses.map(item =>
+          <option key={item.value} value={item.value} label={item.label} />)}</datalist>
+        <Field label="Шлюз" disabled={disabled} value={link.gateway ?? ""} autoComplete="off"
+          valid={link.gateway ? addressValid(link.gateway) : !link.source}
+          hint={link.source && !link.gateway ? "Укажите шлюз" : link.gateway && !addressValid(link.gateway) ? "Укажите IP шлюза" : undefined}
+          onChange={value => setExit({ ...link, gateway: value.trim() || undefined })} />
+      </>}
+    </FormGrid>
+    <ExpertDisclosure title="Пресеты">
+      <FormActions>{presets.map(preset => <Button key={preset.title} disabled={disabled || !preset.rest}
+        onClick={() => setPending(preset)}>{preset.title}</Button>)}</FormActions>
+    </ExpertDisclosure>
+    {pending?.rest && <ConfirmDialog open title={`Заменить правила ${group.title}?`} danger
+      body={<>{pending.ru && <div>{ruList?.name}: {labelFor(pending.ru)}</div>}
+        <div>{pending.ru ? "Остальной трафик" : "Весь трафик"}: {labelFor(pending.rest)}</div></>}
+      confirmLabel="Заменить" cancelLabel="Отмена" onConfirm={replaceRules} onCancel={() => setPending(null)} />}
+  </div>;
 }
