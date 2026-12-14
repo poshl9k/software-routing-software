@@ -19,11 +19,7 @@
 .rule-tools .MuiTextField-root { flex: 1 1 240px; max-width: 420px; }
 .rule-tools [role=status], .rule-meta, .rule-name > span { color: var(--vs-text-secondary); font-size: 13px; }
 .routing-group-body .MuiTableContainer-root {
-  max-height: 68vh;
-  overflow: auto;
-  border: 1px solid var(--vs-border-strong);
-  border-radius: 10px;
-  scroll-padding-block: 124px 8px;
+  overflow: visible;
 }
 .routing-surface .routing-group-body table {
   min-width: 0;
@@ -42,7 +38,7 @@
 }
 .routing-group-body thead th {
   position: sticky;
-  top: 0;
+  top: var(--rule-offset, 0px);
   height: var(--rule-head);
   z-index: 3;
   background: var(--vs-panel);
@@ -54,7 +50,7 @@
 .routing-group-body th:last-child { width: 204px; text-align: right; }
 .routing-group-body .rule-heading > td {
   position: sticky;
-  top: var(--rule-head);
+  top: calc(var(--rule-offset, 0px) + var(--rule-head));
   z-index: 2;
   padding: 0;
   background: var(--vs-surface-hover);
@@ -102,6 +98,7 @@
 .rule-actions .MuiButton-root { padding-inline: 5px; }
 .routing-group-body .rule-line > td:first-child, .routing-group-body .rule-line > td:last-child { padding-block: 2px; }
 .routing-group-body .rule-muted > td, .rule-muted .routing-rule-num { color: var(--vs-text-tertiary); }
+.rule-line :focus { scroll-margin-top: calc(var(--rule-offset, 0px) + var(--rule-focus-gap, 124px)); }
 .rule-line.rule-editable { cursor: pointer; }
 .rule-editable:hover, .rule-rest { background: var(--vs-wash-hover); }
 .routing-group-body .rule-moving, .rule-moved, .rule-before, .rule-after { background: var(--vs-accent-soft); }
@@ -125,9 +122,9 @@
   .rule-group { flex-wrap: wrap; gap: 0; padding-right: 0; }
   .rule-group .rule-fold { flex-basis: 100%; }
   .rule-group .MuiFormControlLabel-root { margin-left: 24px; }
-  .routing-group-body .MuiTableContainer-root { scroll-padding-top: 186px; }
+  .routing-group-body .rule-line { --rule-focus-gap: 186px; }
   .routing-group-body table, .routing-group-body tbody, .routing-group-body thead { display: block; }
-  .routing-group-body thead { position: sticky; top: 0; z-index: 3; background: var(--vs-panel); }
+  .routing-group-body thead { position: sticky; top: var(--rule-offset, 0px); z-index: 3; background: var(--vs-panel); }
   .routing-group-body thead tr, .routing-group-body .rule-line {
     display: grid;
     grid-template-columns: 36px minmax(0, 1.25fr) minmax(0, 1fr);
@@ -138,7 +135,7 @@
   .routing-group-body thead th { display: flex; align-items: center; }
   .routing-group-body thead th:last-child, .routing-group-body tr .MuiTableCell-root:nth-child(2) { display: none; }
   .routing-group-body .rule-heading, .routing-group-body .rule-details, .routing-group-body tr:has(td[colspan]) { display: block; }
-  .routing-group-body .rule-heading { position: sticky; top: var(--rule-head); z-index: 2; }
+  .routing-group-body .rule-heading { position: sticky; top: calc(var(--rule-offset, 0px) + var(--rule-head)); z-index: 2; }
   .routing-group-body .rule-heading > td { display: block; position: static; padding: 0; }
   .routing-group-body .rule-line td:last-child { grid-column: 1 / -1; }
   .rule-destination::before { content: attr(data-type); display: block; font-size: 12px; color: var(--vs-text-secondary); }

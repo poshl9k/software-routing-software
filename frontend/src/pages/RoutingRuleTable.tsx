@@ -55,6 +55,17 @@ export function RoutingRuleTable({ groups, rules, editing, disabled, exitText, d
     if (last && !undo) setMoves([]);
   }, [last, undo]);
   const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const body = root.current;
+    const actions = body?.closest(".main")?.querySelector(".page-actions");
+    if (!body || !actions || typeof ResizeObserver === "undefined") return;
+    // The admin action bar can wrap; viewers have no bar at all.
+    const update = () => body.style.setProperty("--rule-offset", `${actions.getBoundingClientRect().height}px`);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(actions);
+    return () => observer.disconnect();
+  }, []);
   const focus = useRef<{ index: number; direction: number } | null>(null);
   useEffect(() => {
     const pending = focus.current;

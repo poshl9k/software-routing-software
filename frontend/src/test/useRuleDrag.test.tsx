@@ -280,7 +280,7 @@ describe("useRuleDrag", () => {
     expect(onMove).not.toHaveBeenCalled();
   });
 
-  it("auto-scrolls near the container edge and stops after the drop", () => {
+  it("auto-scrolls near the viewport edge and stops after the drop", () => {
     const frames: FrameRequestCallback[] = [];
     vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
       frames.push(cb);
@@ -291,14 +291,18 @@ describe("useRuleDrag", () => {
     const onMove = vi.fn();
     const table = mountTable(sameGroup(5), onMove);
     table.hover(4);
+    const page = document.documentElement;
+    vi.stubGlobal("innerHeight", 800);
     down(0);
-    move(390);
+    move(790);
+    expect(page.scrollTop).toBe(0);
+    pump();
+    expect(page.scrollTop).toBeGreaterThan(0);
     expect(table.container.scrollTop).toBe(0);
+    const afterScroll = page.scrollTop;
+    up(790);
     pump();
-    expect(table.container.scrollTop).toBeGreaterThan(0);
-    const afterScroll = table.container.scrollTop;
-    up(390);
-    pump();
-    expect(table.container.scrollTop).toBe(afterScroll);
+    expect(page.scrollTop).toBe(afterScroll);
+    page.scrollTop = 0;
   });
 });

@@ -19,7 +19,7 @@ export interface RuleDrag {
   to: number | null;
 }
 
-/** 40 px sticky table header + 60 px group header occupy the container top. */
+/** 40 px sticky table header + 60 px group header sit below the page actions. */
 const TOP_EDGE = 40 + 60;
 const BOTTOM_EDGE = 24;
 const SCROLL_STEP = 8;
@@ -54,7 +54,7 @@ export function canMoveRuleTo(rules: RoutingRule[], from: number, to: number): b
 interface Session {
   from: number;
   handle: HTMLElement;
-  container: HTMLElement | null;
+  topEdge: number;
   target: number | null;
   x: number;
   y: number;
@@ -106,13 +106,11 @@ export function useRuleDrag(
       return;
     }
 
-    const container = typeof handle.closest === "function"
-      ? handle.closest(".MuiTableContainer-root") as HTMLElement | null
-      : null;
+    const actions = handle.closest(".main")?.querySelector(".page-actions");
     const session: Session = {
       from: index,
       handle,
-      container,
+      topEdge: TOP_EDGE + (actions?.getBoundingClientRect().height ?? 0),
       target: index,
       x: typeof event.clientX === "number" ? event.clientX : 0,
       y: typeof event.clientY === "number" ? event.clientY : 0,
@@ -151,13 +149,8 @@ export function useRuleDrag(
       setTo(candidate);
 
       session.scrollDir = 0;
-      if (session.container && typeof session.container.getBoundingClientRect === "function") {
-        const box = session.container.getBoundingClientRect();
-        if (box.height > 0) {
-          if (y - box.top <= TOP_EDGE) session.scrollDir = -1;
-          else if (box.bottom - y <= BOTTOM_EDGE) session.scrollDir = 1;
-        }
-      }
+      if (y <= session.topEdge) session.scrollDir = -1;
+      else if (window.innerHeight - y <= BOTTOM_EDGE) session.scrollDir = 1;
       if (session.scrollDir !== 0 && session.raf === null
         && typeof requestAnimationFrame === "function") {
         session.raf = requestAnimationFrame(tick);
@@ -168,8 +161,11 @@ export function useRuleDrag(
     const tick = () => {
       if (sessionRef.current !== session) return;
       session.raf = null;
-      if (session.scrollDir === 0 || !session.container) return;
-      session.container.scrollTop += session.scrollDir * SCROLL_STEP;
+      if (session.scrollDir === 0) return;
+      const page = document.scrollingElement ?? document.documentElement;
+      const before = page.scrollTop;
+      page.scrollTop += session.scrollDir * SCROLL_STEP;
+      if (page.scrollTop === before) return;
       applyTarget(session.x, session.y);
     };
 
