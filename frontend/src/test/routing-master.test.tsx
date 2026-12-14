@@ -92,12 +92,15 @@ function savedDraft(fetch: ReturnType<typeof vi.fn>) {
   return JSON.parse(String(call![1].body));
 }
 
-async function openMaster(user: ReturnType<typeof userEvent.setup>) {
-  await screen.findByRole("tab", { name: "Мастер маршрутизации" });
-  await user.click(screen.getByRole("tab", { name: "Мастер маршрутизации" }));
-  // Segments are the default view; the wizard is one click away.
-  await screen.findByRole("tab", { name: "Мастер" });
-  await user.click(screen.getByRole("tab", { name: "Мастер" }));
+async function openRules(user: ReturnType<typeof userEvent.setup>) {
+  await screen.findByRole("tab", { name: "Правила" });
+  await user.click(screen.getByRole("tab", { name: "Правила" }));
+}
+
+/** There are no nested tabs: the creation wizard is a modal over the list. */
+async function openWizard(user: ReturnType<typeof userEvent.setup>) {
+  await openRules(user);
+  await user.click(screen.getAllByRole("button", { name: "Добавить правило" })[0]);
 }
 
 async function expandRuleGroups(user: ReturnType<typeof userEvent.setup>) {
@@ -106,9 +109,8 @@ async function expandRuleGroups(user: ReturnType<typeof userEvent.setup>) {
   }
 }
 
-async function openAdvanced(user: ReturnType<typeof userEvent.setup>) {
-  await openMaster(user);
-  await user.click(screen.getByRole("tab", { name: "Расширенные настройки" }));
+async function openRulesExpanded(user: ReturnType<typeof userEvent.setup>) {
+  await openRules(user);
   await expandRuleGroups(user);
 }
 
@@ -135,20 +137,21 @@ async function fillWizard(
   }
 }
 
-it("criterion_R1_page_shows_four_tabs_and_master_is_default", async () => {
+it("criterion_R1_single_rules_tab_and_adjacent_surfaces", async () => {
   setup();
-  for (const label of ["Мастер маршрутизации", "Прокси-выходы",
-    "Источники списков"]) {
+  for (const label of ["Правила", "Прокси-выходы", "Источники списков", "Группы списков"]) {
     expect(await screen.findByRole("tab", { name: label })).toBeVisible();
   }
-  expect(screen.getByRole("tab", { name: "Мастер маршрутизации" }))
-    .toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tab", { name: "Правила" })).toHaveAttribute("aria-selected", "true");
+  // The old nested tab strip is gone.
+  expect(screen.queryByRole("tab", { name: "Сегменты" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("tab", { name: "Расширенные настройки" })).not.toBeInTheDocument();
 });
 
 it("criterion_R2_wizard_walks_four_steps_and_blocks_invalid_next", async () => {
   setup();
   const user = userEvent.setup();
-  await openMaster(user);
+  await openWizard(user);
   expect(screen.getByText("Сейчас: Кому")).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Далее" }));
   expect(screen.getByText("Сейчас: Что")).toBeVisible();
@@ -166,7 +169,7 @@ it("criterion_R2_wizard_walks_four_steps_and_blocks_invalid_next", async () => {
 it("criterion_R3_device_subject_writes_subscriber_and_peer", async () => {
   const fetch = setup();
   const user = userEvent.setup();
-  await openMaster(user);
+  await openWizard(user);
   await user.click(screen.getByRole("button", { name: "Устройство абонента" }));
   await user.click(screen.getByRole("button", { name: "iphone" }));
   await fillWizard(user, { exitKind: "direct", name: "device_rule" });
@@ -187,7 +190,7 @@ it("criterion_R4_interface_subject_lists_only_ipv4_interfaces", async () => {
   ];
   setup(configuration);
   const user = userEvent.setup();
-  await openMaster(user);
+  await openWizard(user);
   await user.click(screen.getByRole("button", { name: "Весь трафик интерфейса" }));
   // The IPv6-only interface is not offered as a source.
   const rows = within(screen.getByRole("group", { name: "Устройства и интерфейсы" }));
@@ -198,7 +201,7 @@ it("criterion_R4_interface_subject_lists_only_ipv4_interfaces", async () => {
 it("criterion_R5_destination_requires_one_of_three_lists", async () => {
   setup();
   const user = userEvent.setup();
-  await openMaster(user);
+  await openWizard(user);
   await user.click(screen.getByRole("button", { name: "Далее" }));
   expect(screen.getByText(/Правило без назначения не сработает/)).toBeVisible();
   expect(screen.getByRole("button", { name: "Далее" })).toBeDisabled();
@@ -218,7 +221,7 @@ it("criterion_R11_rule_set_service_writes_tags_and_declared_source", async () =>
       declared: false, action: "tunnel" },
   ] } });
   const user = userEvent.setup();
-  await openMaster(user);
+  await openWizard(user);
   await user.click(screen.getByRole("button", { name: "Далее" }));
   await user.click(screen.getByRole("button", { name: /Adult content \(18\+\)/ }));
   // The tag itself satisfies the destination requirement: no typed domains.
@@ -239,12 +242,12 @@ it("criterion_R11_rule_set_service_writes_tags_and_declared_source", async () =>
 it("criterion_R6_exit_writes_the_adr_exit_objects", async () => {
   const fetch = setup();
   const user = userEvent.setup();
-  await openMaster(user);
+  await openWizard(user);
   await fillWizard(user, { exitKind: "interface", exitValue: "eth0", name: "via_interface" });
   await user.click(screen.getByRole("button", { name: "Сохранить изменения" }));
   await screen.findByRole("heading", { name: "Шаг 1. Кому маршрутизируем" });
-  await openAdvanced(user);
-  await user.click(screen.getByRole("button", { name: "+ Правило" }));
+  await openRulesExpanded(user);
+  await openWizard(user);
   await user.click(screen.getByRole("button", { name: "Далее" }));
   await user.type(screen.getByLabelText("Свои домены (по одному в строке)"), "example.net");
   await user.click(screen.getByRole("button", { name: "Далее" }));
@@ -264,7 +267,7 @@ it("criterion_R6_exit_writes_the_adr_exit_objects", async () => {
 it("criterion_R7_save_writes_routing_rules_into_the_draft_and_never_applies", async () => {
   const fetch = setup();
   const user = userEvent.setup();
-  await openMaster(user);
+  await openWizard(user);
   await fillWizard(user, { exitKind: "outbound", exitValue: "vless_fr", name: "via_proxy" });
   await user.click(screen.getByRole("button", { name: "Сохранить изменения" }));
   await waitFor(() => expect(fetch.mock.calls.some(([path, init]) =>
@@ -275,7 +278,7 @@ it("criterion_R7_save_writes_routing_rules_into_the_draft_and_never_applies", as
   expect(fetch.mock.calls.some(([path]) => path === "/api/apply")).toBe(false);
 });
 
-it("criterion_R8_rules_are_numbered_cards_with_prose_and_a_per_card_delete_label", async () => {
+it("criterion_R8_rules_are_numbered_rows_with_a_per_row_delete_label", async () => {
   const configuration = baseConfiguration();
   configuration.routing_rules = [{
     name: "existing", subject: { kind: "server" }, domain_suffix: ["example.org"],
@@ -283,10 +286,9 @@ it("criterion_R8_rules_are_numbered_cards_with_prose_and_a_per_card_delete_label
   }];
   setup(configuration);
   const user = userEvent.setup();
-  await openAdvanced(user);
-  // The flat order is visible as the number on the card.
+  await openRulesExpanded(user);
+  // The flat order is visible as the global number in the row.
   expect(screen.getByText("1")).toBeVisible();
-  expect(screen.getByText("трафик сервера")).toBeVisible();
   expect(screen.getByText("домены example.org")).toBeVisible();
   expect(screen.getByText("напрямую")).toBeVisible();
   expect(screen.getByRole("button", { name: "Удалить правило existing" })).toBeVisible();
@@ -300,7 +302,7 @@ it("criterion_R9_edit_opens_a_window_with_three_groups_and_saves_in_place", asyn
   }];
   const fetch = setup(configuration);
   const user = userEvent.setup();
-  await openAdvanced(user);
+  await openRulesExpanded(user);
   await user.click(screen.getByRole("button", { name: "Изменить" }));
   const dialog = screen.getByRole("dialog", { name: /Правило: existing/ });
   expect(within(dialog).getByRole("heading", { name: "Кому" })).toBeVisible();
@@ -325,8 +327,8 @@ it("criterion_R10_move_changes_the_order_in_the_saved_json", async () => {
   ];
   const fetch = setup(configuration);
   const user = userEvent.setup();
-  await openAdvanced(user);
-  await user.click(screen.getAllByRole("button", { name: "Вниз" })[0]);
+  await openRulesExpanded(user);
+  await user.click(screen.getByRole("button", { name: "Правило 1 ниже" }));
   await user.click(screen.getByRole("button", { name: "Сохранить" }));
   await waitFor(() => expect(fetch.mock.calls.some(([path, init]) =>
     path === "/api/draft" && init?.method === "PUT")).toBe(true));
@@ -337,7 +339,7 @@ it("criterion_R10_move_changes_the_order_in_the_saved_json", async () => {
 it("criterion_R11_empty_state_prompts_for_the_first_rule_without_sample_rows", async () => {
   setup();
   const user = userEvent.setup();
-  await openAdvanced(user);
+  await openRulesExpanded(user);
   expect(screen.getByText(/Правил маршрутизации пока нет/)).toBeVisible();
   expect(screen.queryByText(/example\.org/)).not.toBeInTheDocument();
 });
@@ -345,7 +347,7 @@ it("criterion_R11_empty_state_prompts_for_the_first_rule_without_sample_rows", a
 it("criterion_R12_fail_closed_note_is_visible", async () => {
   setup();
   const user = userEvent.setup();
-  await openMaster(user);
+  await openWizard(user);
   expect(screen.getByText(/блокируется/)).toBeVisible();
 });
 
@@ -381,7 +383,7 @@ it("criterion_S3_17_card_choices_are_keyboard_operable_and_chains_static", async
 });
 
 it("criterion_S3_18_operator_copy_is_russian", async () => {
-  setup(); const user = userEvent.setup(); await openMaster(user);
+  setup(); const user = userEvent.setup(); await openWizard(user);
   const group = screen.getByRole("group", { name: "Источник трафика" });
   within(group).getAllByRole("button").forEach((button) => expect(button).toHaveTextContent(/[А-Яа-я]/));
   await fillWizard(user);
@@ -391,7 +393,7 @@ it("criterion_S3_18_operator_copy_is_russian", async () => {
 
 it("criterion_S3_19_tproxy_config_remains_separate_and_unmodified_by_master_save", async () => {
   const configuration = baseConfiguration(); const fetch = setup(configuration);
-  const user = userEvent.setup(); await openMaster(user); await fillWizard(user);
+  const user = userEvent.setup(); await openWizard(user); await fillWizard(user);
   await user.click(screen.getByRole("button", { name: "Сохранить изменения" }));
   await waitFor(() => expect(savedDraft(fetch).tproxy).toEqual(configuration.tproxy));
   // The legacy TProxy screen was removed; the master save must still leave it untouched.
@@ -399,9 +401,9 @@ it("criterion_S3_19_tproxy_config_remains_separate_and_unmodified_by_master_save
 
 it("criterion_S3_20_empty_catalog_and_empty_rules_never_invent_entries", async () => {
   setup({ ...baseConfiguration(), subscribers: [], interfaces: [], tunnels: [] }, { catalog: { categories: [], services: [] } });
-  const user = userEvent.setup(); await openMaster(user);
+  const user = userEvent.setup(); await openWizard(user);
   expect(within(screen.getByRole("group", { name: "Устройства и интерфейсы" })).queryByRole("button")).not.toBeInTheDocument();
-  expect(screen.getByText(/Правил маршрутизации пока нет/)).toBeVisible();
+  expect(screen.getAllByText(/Правил маршрутизации пока нет/).length).toBeGreaterThan(0);
   await user.click(screen.getByRole("button", { name: "Далее" }));
   await waitFor(() => expect(screen.queryByRole("status", { name: "Загрузка" })).not.toBeInTheDocument());
   expect(screen.queryByRole("group", { name: "Готовые сервисы" })).not.toBeInTheDocument();
@@ -422,16 +424,15 @@ it("criterion_S1_segments_is_the_default_view_and_groups_rules_by_source", async
       domain_exact: [], ip_cidr: [], rule_sets: [], exit: { kind: "block" } },
   ];
   setup(configuration);
-  expect(await screen.findByRole("tab", { name: "Сегменты" }))
-    .toHaveAttribute("aria-selected", "true");
-  // The card names the interface by its operator label and keeps the model's
-  // own words for destination and exit.
-  expect(await screen.findByRole("heading", { name: "lan0 — домашняя сеть" })).toBeVisible();
+  const user = userEvent.setup();
+  await openRulesExpanded(user);
+  // The single view opens with the grouped list; names carry system + friendly label.
+  const lan = await screen.findByRole("button", { name: /Группа правил: lan0 \(домашняя сеть\)/ });
+  expect(lan).toBeVisible();
   expect(screen.getByText(/192\.168\.10\.1\/24 · зона lan/)).toBeVisible();
   expect(screen.getByText("домены example.org")).toBeVisible();
   expect(screen.getByText("через интерфейс eth0")).toBeVisible();
-  // A source without a matcher is called out instead of looking harmless.
-  expect(screen.getByRole("heading", { name: "Сам сервер" })).toBeVisible();
+  expect(screen.getByRole("button", { name: /Группа правил: Сам сервер/ })).toBeVisible();
   expect(screen.getByText(/нет привязки к источнику/)).toBeVisible();
 });
 
@@ -441,6 +442,8 @@ it("criterion_S1_segment_warns_when_capture_is_off_and_stays_quiet_when_on", asy
     domain_suffix: ["example.org"], domain_exact: [], ip_cidr: [], rule_sets: [],
     exit: { kind: "direct" } }];
   setup(off);
+  const user = userEvent.setup();
+  await openRulesExpanded(user);
   expect(await screen.findByText(/Перехват этого сегмента выключен/)).toBeVisible();
 });
 
@@ -451,9 +454,9 @@ it("criterion_S1_add_rule_from_a_segment_opens_the_wizard_past_the_subject_step"
     exit: { kind: "direct" } }];
   const fetch = setup(configuration);
   const user = userEvent.setup();
-  const add = await screen.findAllByRole("button", { name: "Добавить правило" });
-  await user.click(add[0]);
-  // The source is known from the card: the wizard starts at "Что".
+  await openRulesExpanded(user);
+  // The group knows its source: the wizard starts at "Что".
+  await user.click(screen.getByRole("button", { name: /Добавить в lan0/ }));
   expect(screen.getByText("Сейчас: Что")).toBeVisible();
   await user.type(screen.getByLabelText("Свои домены (по одному в строке)"), "example.net");
   await user.click(screen.getByRole("button", { name: "Далее" }));
@@ -472,6 +475,7 @@ it("criterion_S2_capture_toggle_persists_the_enabled_contour_and_ingress", async
     exit: { kind: "direct" } }];
   const fetch = setup(configuration);
   const user = userEvent.setup();
+  await openRulesExpanded(user);
   const toggle = await screen.findByLabelText("Перехватывать трафик сегмента");
   expect(toggle).not.toBeChecked();
   await user.click(toggle);
@@ -491,6 +495,8 @@ it("criterion_S2_capture_on_is_shown_as_on_and_drops_the_warning", async () => {
     domain_suffix: ["example.org"], domain_exact: [], ip_cidr: [], rule_sets: [],
     exit: { kind: "direct" } }];
   setup(configuration);
+  const user = userEvent.setup();
+  await openRulesExpanded(user);
   const toggle = await screen.findByLabelText("Перехватывать трафик сегмента");
   expect(toggle).toBeChecked();
   expect(screen.queryByText(/Перехват этого сегмента выключен/)).not.toBeInTheDocument();
@@ -515,14 +521,15 @@ it("criterion_S1_order_tab_numbers_rules_across_groups", async () => {
   ];
   setup(configuration);
   const user = userEvent.setup();
-  await screen.findByRole("tab", { name: "Порядок и применение" });
-  await user.click(screen.getByRole("tab", { name: "Порядок и применение" }));
+  await openRulesExpanded(user);
   // Real numbers, not per-group renumbering: the flat order stays visible.
-  expect(screen.getByRole("heading", { name: "Сам сервер · правило 1" })).toBeVisible();
-  expect(screen.getByRole("heading", { name: "lan0 — домашняя сеть · правила 2–3" })).toBeVisible();
-  expect(screen.getByRole("cell", { name: "2" })).toBeVisible();
-  expect(screen.getByRole("cell", { name: "3" })).toBeVisible();
-  expect(screen.getByRole("cell", { name: "Конечный выход" })).toBeVisible();
+  expect(screen.getByRole("button", { name: /Группа правил: Сам сервер/ })).toBeVisible();
+  expect(screen.getByRole("button", { name: /Группа правил: lan0 \(домашняя сеть\)/ })).toBeVisible();
+  expect(screen.getByText("№ 1")).toBeVisible();
+  expect(screen.getByText("№ 2–3")).toBeVisible();
+  expect(screen.getByText("2")).toBeVisible();
+  expect(screen.getByText("3")).toBeVisible();
+  expect(screen.getByText("Конечный выход")).toBeVisible();
 });
 
 it("criterion_S1_order_tab_warns_about_interleaved_server_rule_and_unusable_exit", async () => {
@@ -536,11 +543,10 @@ it("criterion_S1_order_tab_warns_about_interleaved_server_rule_and_unusable_exit
   ];
   setup(configuration);
   const user = userEvent.setup();
-  await screen.findByRole("tab", { name: "Порядок и применение" });
-  await user.click(screen.getByRole("tab", { name: "Порядок и применение" }));
-  expect(screen.getByText(/без источника стоит не последним/)).toBeVisible();
-  expect(screen.getByText(/интерфейса выхода ghost0 нет в конфигурации/)).toBeVisible();
-  expect(screen.getByText(/Перехват выключен у сегментов: lan0/)).toBeVisible();
+  await openRules(user);
+  expect(screen.getAllByText(/без источника стоит не последним/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/интерфейса выхода ghost0 нет в конфигурации/).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/Перехват выключен у сегментов: lan0 \(домашняя сеть\)/).length).toBeGreaterThan(0);
 });
 
 it("criterion_S3_tunnel_exit_saves_the_source_address_it_binds", async () => {
@@ -560,8 +566,8 @@ it("criterion_S3_tunnel_exit_saves_the_source_address_it_binds", async () => {
   }];
   const fetch = setup(configuration);
   const user = userEvent.setup();
-  await openAdvanced(user);
-  await user.click(screen.getByRole("button", { name: "+ Правило" }));
+  await openRulesExpanded(user);
+  await openWizard(user);
   await user.click(screen.getByRole("button", { name: "Далее" }));
   await user.type(screen.getByLabelText("Свои домены (по одному в строке)"), "example.net");
   await user.click(screen.getByRole("button", { name: "Далее" }));
@@ -583,8 +589,8 @@ it("criterion_S3_interface_exit_saves_source_and_gateway", async () => {
   // the source address the exit pins, so both fields must survive the save.
   const fetch = setup();
   const user = userEvent.setup();
-  await openAdvanced(user);
-  await user.click(screen.getByRole("button", { name: "+ Правило" }));
+  await openRulesExpanded(user);
+  await openWizard(user);
   await user.click(screen.getByRole("button", { name: "Далее" }));
   await user.type(screen.getByLabelText("Свои домены (по одному в строке)"), "example.net");
   await user.click(screen.getByRole("button", { name: "Далее" }));
@@ -606,8 +612,8 @@ it("criterion_S3_interface_exit_saves_source_and_gateway", async () => {
 it("offers panel addresses for the exit source without blocking manual entry", async () => {
   setup();
   const user = userEvent.setup();
-  await openAdvanced(user);
-  await user.click(screen.getByRole("button", { name: "+ Правило" }));
+  await openRulesExpanded(user);
+  await openWizard(user);
   await user.click(screen.getByRole("button", { name: "Далее" }));
   await user.type(screen.getByLabelText("Свои домены (по одному в строке)"), "example.net");
   await user.click(screen.getByRole("button", { name: "Далее" }));
@@ -640,8 +646,8 @@ const segmentConfiguration = (): Configuration => {
 };
 
 const openSegmentEditor = async (user: ReturnType<typeof userEvent.setup>) => {
-  await screen.findByRole("tab", { name: "Мастер маршрутизации" });
-  await user.click(screen.getByRole("tab", { name: "Мастер маршрутизации" }));
+  await openRules(user);
+  await expandRuleGroups(user);
   await user.click(await screen.findByRole("button", { name: "Изменить политику" }));
   await user.click(await screen.findByRole("button", { name: "Изменить политику сегмента" }));
 };
@@ -652,17 +658,14 @@ const savedRules = (fetch: ReturnType<typeof setup>): RoutingRule[] => {
   return JSON.parse(String((call![1] as RequestInit).body)).routing_rules;
 };
 
-it("criterion_S5_segment_editor_reorders_rules_inside_the_segment_only", async () => {
+it("criterion_S5_segment_editor_cannot_cross_the_catch_all", async () => {
   const fetch = setup(segmentConfiguration());
   const user = userEvent.setup();
   await openSegmentEditor(user);
   expect(screen.getAllByText(/77\.88\.8\.8\/32/).length).toBeGreaterThan(0);
-  const firstRow = () => screen.getAllByRole("row")[1].textContent ?? "";
-  expect(firstRow()).toContain("77.88.8.8/32");
-  await user.click(screen.getByRole("button", { name: "Ниже 1" }));
-  expect(firstRow()).toContain("0.0.0.0/0");
-  await user.click(screen.getByRole("button", { name: "Выше 2" }));
-  expect(firstRow()).toContain("77.88.8.8/32");
+  // Both moves would push a rule across the final 0.0.0.0/0 rule.
+  expect(screen.getByRole("button", { name: "Ниже 1" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Выше 2" })).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "Сохранить" }));
   await waitFor(() => expect(savedRules(fetch).length).toBe(2));
   expect(savedRules(fetch).map((rule) => rule.name)).toEqual(["lan_ru", "lan_rest"]);
@@ -680,7 +683,7 @@ it("criterion_S5_saving_requires_the_catch_all_rule_last", async () => {
 it("criterion_S5_destination_lists_accept_several_lines", async () => {
   const fetch = setup();
   const user = userEvent.setup();
-  await openMaster(user);
+  await openWizard(user);
   await user.click(screen.getByRole("button", { name: "Далее" }));
   const domainsInput = screen.getByLabelText("Свои домены (по одному в строке)");
   await user.click(domainsInput);
@@ -712,7 +715,7 @@ it("criterion_S5_manual_sources_and_groups_are_wizard_cards", async () => {
   }];
   const fetch = setup(configuration);
   const user = userEvent.setup();
-  await openMaster(user);
+  await openWizard(user);
   await user.click(screen.getByRole("button", { name: "Далее" }));
   const manual = screen.getByRole("group", { name: "Ручные списки" });
   expect(within(manual).getByRole("button", { name: "Блок доменов" })).toBeInTheDocument();
@@ -749,7 +752,7 @@ it("criterion_S5_builtin_preset_sources_are_not_duplicated_in_manual_block", asy
   };
   setup(configuration, { catalog });
   const user = userEvent.setup();
-  await openMaster(user);
+  await openWizard(user);
   await user.click(screen.getByRole("button", { name: "Далее" }));
   const presets = screen.getByRole("group", { name: "Готовые сервисы" });
   expect(within(presets).getByRole("button", { name: "Grok (xAI)" })).toBeInTheDocument();
@@ -771,8 +774,7 @@ it("criterion_S5_advanced_groups_collapse_and_keep_global_numbers", async () => 
   ];
   setup(configuration);
   const user = userEvent.setup();
-  await openMaster(user);
-  await user.click(screen.getByRole("tab", { name: "Расширенные настройки" }));
+  await openRules(user);
 
   const summaries = screen.getAllByRole("button", { name: /^Группа правил:/ });
   expect(summaries).toHaveLength(2);
@@ -841,7 +843,8 @@ function capturedConfiguration(): Configuration {
 it("criterion_S4_dns_policy_editor_saves_servers_and_rules", async () => {
   const fetch = setup(capturedConfiguration());
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Настроить DNS-политику" }));
+  await openRulesExpanded(user);
+  await user.click(screen.getAllByRole("button", { name: "Настроить DNS-политику" })[0]);
   const dialog = await screen.findByRole("dialog", { name: "DNS-политика перехвата" });
 
   await user.click(within(dialog).getByRole("button", { name: "Добавить DNS-сервер" }));
@@ -872,7 +875,8 @@ it("criterion_S4_dns_policy_editor_saves_servers_and_rules", async () => {
 it("criterion_S4_dns_policy_editor_blocks_an_empty_server", async () => {
   setup(capturedConfiguration());
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Настроить DNS-политику" }));
+  await openRulesExpanded(user);
+  await user.click(screen.getAllByRole("button", { name: "Настроить DNS-политику" })[0]);
   const dialog = await screen.findByRole("dialog", { name: "DNS-политика перехвата" });
   expect(within(dialog).getByRole("button", { name: "Сохранить" })).toBeDisabled();
   await user.click(within(dialog).getByRole("button", { name: "Добавить DNS-сервер" }));
@@ -893,4 +897,172 @@ it("criterion_S4_segment_exit_persists_source_and_gateway", async () => {
   await waitFor(() => expect(savedRules(fetch)[1].exit).toMatchObject({
     kind: "interface", source: "203.0.113.5", gateway: "203.0.113.1",
   }));
+});
+
+/* ------------------------------------------------------------------ */
+/* Unified «Правила» redesign: names, system rows, wizard and reordering. */
+/* ------------------------------------------------------------------ */
+
+const guestConfiguration = (): Configuration => {
+  const configuration = baseConfiguration();
+  configuration.interfaces = [...configuration.interfaces, {
+    name: "vlan3", type: "vlan", parent: "eth0", vlan_id: 3, zone: "lan",
+    description: "Гостевая сеть", addressing: "static",
+    addresses: ["10.0.3.1/24"], members: [],
+  }];
+  configuration.routing_rules = [
+    { name: "guest_ru", subject: { kind: "interface", interface: "vlan3" },
+      domain_suffix: ["example.org"], domain_exact: [], ip_cidr: [], rule_sets: [],
+      exit: { kind: "interface", interface: "eth0" } },
+    { name: "guest_rest", subject: { kind: "interface", interface: "vlan3" },
+      domain_suffix: [], domain_exact: [], ip_cidr: ["0.0.0.0/0"], rule_sets: [],
+      exit: { kind: "interface", interface: "vlan3" } },
+  ];
+  return configuration;
+};
+
+it("shows system name + friendly name everywhere while the document keeps raw names", async () => {
+  const fetch = setup(guestConfiguration());
+  const user = userEvent.setup();
+  await openRulesExpanded(user);
+  // Summary: caption on the group, friendly default exit, capture status.
+  expect(screen.getByRole("button", { name: /Группа правил: vlan3 \(Гостевая сеть\)/ })).toBeVisible();
+  expect(screen.getAllByText(/через интерфейс vlan3 \(Гостевая сеть\)/).length).toBeGreaterThan(0);
+  // Warning: the caption, not the bare system name, names the uncaptured segment.
+  expect(screen.getAllByText(/Перехват выключен у сегментов: vlan3 \(Гостевая сеть\)/).length).toBeGreaterThan(0);
+  // Input select: the interface is offered with both names.
+  await user.click(screen.getAllByRole("button", { name: "Добавить правило" })[0]);
+  await user.click(screen.getByRole("button", { name: "Весь трафик интерфейса" }));
+  const rows = within(screen.getByRole("group", { name: "Устройства и интерфейсы" }));
+  expect(rows.getByRole("button", { name: /vlan3 \(Гостевая сеть\)/ })).toBeInTheDocument();
+  // Exit select: same caption.
+  await user.click(screen.getByRole("button", { name: "Далее" }));
+  await user.type(screen.getByLabelText("Свои домены (по одному в строке)"), "special.test");
+  await user.click(screen.getByRole("button", { name: "Далее" }));
+  await user.click(screen.getByRole("button", { name: "Через интерфейс" }));
+  const exit = screen.getByRole("combobox", { name: "Интерфейс выхода" });
+  expect(within(exit).getAllByRole("option").map((option) => option.textContent))
+    .toContain("vlan3 (Гостевая сеть)");
+  // Preview at the last step repeats the friendly caption.
+  await user.click(screen.getByRole("button", { name: "Далее" }));
+  const dialog = screen.getByRole("dialog", { name: /Шаг 4/ });
+  expect(within(dialog).getAllByText(/через интерфейс vlan3 \(Гостевая сеть\)/).length).toBeGreaterThan(0);
+  await user.click(within(dialog).getByRole("button", { name: "Сохранить изменения" }));
+  await waitFor(() => expect(fetch.mock.calls.some(([path, init]) =>
+    path === "/api/draft" && init?.method === "PUT")).toBe(true));
+  const saved = savedDraft(fetch);
+  expect(saved.routing_rules.some((rule: RoutingRule) =>
+    rule.subject.kind === "interface" && rule.subject.interface === "vlan3")).toBe(true);
+  expect(saved.routing_rules.some((rule: RoutingRule) =>
+    rule.exit.kind === "interface" && rule.exit.interface === "vlan3")).toBe(true);
+  expect(JSON.stringify(saved.routing_rules)).not.toContain("Гостевая сеть");
+});
+
+it("does not report a specific destination as the default exit", async () => {
+  const config = guestConfiguration();
+  config.routing_rules.pop();
+  setup(config);
+  await openRules(userEvent.setup());
+  expect(screen.getByRole("button", { name: /Группа правил: vlan3/ })).toHaveTextContent("Нет общего правила");
+});
+
+it("keeps global numbers and the default exit on the summary, with system rows last", async () => {
+  const configuration = guestConfiguration();
+  configuration.tproxy = {
+    ...configuration.tproxy, enabled: true, ingress_interfaces: ["vlan3"],
+    dns: { servers: [{ tag: "local", type: "udp", server: "10.0.3.9", server_port: 53,
+      tls_name: null, path: null, domain_resolver: null, detour: null }], rules: [] },
+  };
+  setup(configuration);
+  const user = userEvent.setup();
+  await openRules(user);
+  const summary = screen.getByRole("button", { name: /Группа правил: vlan3 \(Гостевая сеть\)/ });
+  expect(summary).toHaveTextContent("№ 1–2");
+  expect(summary).toHaveTextContent("Остальное: через интерфейс vlan3 (Гостевая сеть)");
+  expect(summary).toHaveTextContent("Перехват включён");
+  const html = document.body.innerHTML;
+  expect(html.indexOf("Если ничего не совпало")).toBeGreaterThan(html.lastIndexOf("Группа правил:"));
+  await user.click(screen.getAllByRole("button", { name: "Добавить правило" })[0]);
+  await user.click(screen.getByRole("button", { name: "Далее" }));
+  await user.type(screen.getByLabelText("Свои домены (по одному в строке)"), "extra.test");
+  await user.click(screen.getByRole("button", { name: "Далее" }));
+  await user.click(screen.getByRole("button", { name: "Далее" }));
+  const dialog = screen.getByRole("dialog", { name: /Шаг 4/ });
+  const rows = within(dialog).getAllByRole("row").map((row) => row.textContent ?? "");
+  expect(rows[rows.length - 1]).toContain("системное правило");
+  expect(rows.findIndex((text) => text.includes("системное правило")))
+    .toBeGreaterThan(rows.findIndex((text) => text.includes("extra.test")));
+});
+
+it("wizard cancel returns to the expanded group and keeps earlier edits", async () => {
+  const configuration = baseConfiguration();
+  configuration.routing_rules = [
+    { name: "lan_a", subject: { kind: "interface", interface: "lan0" },
+      domain_suffix: ["a.test"], domain_exact: [], ip_cidr: [], rule_sets: [], exit: { kind: "direct" } },
+    { name: "lan_b", subject: { kind: "interface", interface: "lan0" },
+      domain_suffix: ["b.test"], domain_exact: [], ip_cidr: [], rule_sets: [], exit: { kind: "direct" } },
+  ];
+  const fetch = setup(configuration);
+  const user = userEvent.setup();
+  await openRulesExpanded(user);
+  await user.click(screen.getByRole("button", { name: "Правило 1 ниже" }));
+  expect(screen.getByRole("button", { name: "Сохранить" })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: /Добавить в lan0/ }));
+  expect(screen.getByRole("dialog", { name: /Шаг 2/ })).toBeVisible();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(await screen.findByRole("button", { name: /Группа правил: lan0/ }))
+    .toHaveAttribute("aria-expanded", "true");
+  await user.click(screen.getByRole("button", { name: "Сохранить" }));
+  await waitFor(() => expect(fetch.mock.calls.some(([path, init]) =>
+    path === "/api/draft" && init?.method === "PUT")).toBe(true));
+  expect(savedDraft(fetch).routing_rules.map((rule: RoutingRule) => rule.name))
+    .toEqual(["lan_b", "lan_a"]);
+});
+
+it("guards the capture toggle during dirty edits and never saves an unrelated reorder", async () => {
+  const configuration = baseConfiguration();
+  configuration.routing_rules = [
+    { name: "lan_a", subject: { kind: "interface", interface: "lan0" },
+      domain_suffix: ["a.test"], domain_exact: [], ip_cidr: [], rule_sets: [], exit: { kind: "direct" } },
+    { name: "lan_b", subject: { kind: "interface", interface: "lan0" },
+      domain_suffix: ["b.test"], domain_exact: [], ip_cidr: [], rule_sets: [], exit: { kind: "direct" } },
+  ];
+  const fetch = setup(configuration);
+  const user = userEvent.setup();
+  await openRulesExpanded(user);
+  const toggle = screen.getByLabelText("Перехватывать трафик сегмента");
+  await user.click(screen.getByRole("button", { name: "Правило 1 ниже" }));
+  expect(toggle).toBeDisabled();
+  expect(screen.getByText(/переключение перехвата заблокировано/)).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Отмена" }));
+  expect(toggle).toBeEnabled();
+  await user.click(toggle);
+  await waitFor(() => expect(fetch.mock.calls.some(([path, init]) =>
+    path === "/api/draft" && init?.method === "PUT")).toBe(true));
+  const saved = savedDraft(fetch);
+  expect(saved.routing_rules.map((rule: RoutingRule) => rule.name)).toEqual(["lan_a", "lan_b"]);
+  expect(saved.tproxy.enabled).toBe(true);
+});
+
+it("inserts a new rule before the catch-all and blocks reordering across it", async () => {
+  const fetch = setup(guestConfiguration());
+  const user = userEvent.setup();
+  await openRulesExpanded(user);
+  expect(screen.getByRole("button", { name: "Правило 1 ниже" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: /Добавить в vlan3/ }));
+  await user.type(screen.getByLabelText("Свои домены (по одному в строке)"), "special.test");
+  await user.click(screen.getByRole("button", { name: "Далее" }));
+  await user.click(screen.getByRole("button", { name: "Далее" }));
+  const dialog = screen.getByRole("dialog", { name: /Шаг 4/ });
+  const preview = within(dialog).getAllByRole("row").map((row) => row.textContent ?? "");
+  expect(preview.findIndex((text) => text.includes("special.test")))
+    .toBeLessThan(preview.findIndex((text) => text.includes("0.0.0.0/0")));
+  await user.click(within(dialog).getByRole("button", { name: "Сохранить изменения" }));
+  await waitFor(() => expect(fetch.mock.calls.some(([path, init]) =>
+    path === "/api/draft" && init?.method === "PUT")).toBe(true));
+  const saved = savedDraft(fetch).routing_rules as RoutingRule[];
+  const rest = saved.findIndex((rule) => rule.ip_cidr.includes("0.0.0.0/0"));
+  expect(saved[rest - 1].domain_suffix).toContain("special.test");
+  expect(saved[rest].ip_cidr).toEqual(["0.0.0.0/0"]);
 });

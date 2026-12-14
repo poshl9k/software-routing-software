@@ -9,6 +9,8 @@
 import { useState } from "react";
 import { Button, Dialog, DialogContent, DialogTitle } from "@mui/material";
 import type { Configuration, RoutingExit, RoutingRule, RoutingSubject } from "../types";
+import { interfaceCaption, tunnelCaption } from "../routingLabels";
+import { canMoveRoutingRule, isCatchAll } from "../routingOrder";
 import { DataTable } from "../components/DataTable";
 import { DeleteButton } from "../components/DeleteButton";
 import { EditorFooter } from "../components/EditorShell";
@@ -21,19 +23,14 @@ import { addressValid } from "../components/validators";
 import { useDraftEditor } from "../hooks/useDraftEditor";
 import { useConfiguration } from "../state";
 import type { SegmentGroup } from "./RoutingMaster";
-import { destinationLabel, exitLabel } from "./RoutingMaster";
+import { destinationLabel, exitLabelFor } from "./RoutingMaster";
 
 /** The catch-all rule: no destination matcher, IPv4 default only. */
 const CATCH_ALL = "0.0.0.0/0";
 
-const isCatchAll = (rule: RoutingRule) =>
-  rule.ip_cidr.length === 1 && rule.ip_cidr[0] === CATCH_ALL &&
-  rule.domain_suffix.length === 0 && rule.domain_exact.length === 0 &&
-  rule.rule_sets.length === 0;
-
 const hasDestination = (rule: RoutingRule) =>
   rule.ip_cidr.length + rule.domain_suffix.length +
-  rule.domain_exact.length + rule.rule_sets.length > 0;
+  rule.domain_exact.length + rule.rule_sets.length + (rule.rule_groups?.length ?? 0) > 0;
 
 export function SegmentEditor({ configuration, group, disabled, onClose }: {
   configuration: Configuration;
@@ -53,18 +50,18 @@ export function SegmentEditor({ configuration, group, disabled, onClose }: {
       : "server";
   const clientTunnels = (configuration.tunnels ?? [])
     .filter((tunnel) => tunnel.role === "client")
-    .map((tunnel) => ({ value: tunnel.name, label: tunnel.name }));
+    .map((tunnel) => ({ value: tunnel.name, label: tunnelCaption(configuration, tunnel.name) }));
   // An exit is a link with its own address: the operator may pick a WAN uplink
   // (vip1/vip2 here), not only a LAN-side segment address.
   const exitInterfaces = (configuration.interfaces ?? [])
     .filter((item) => (item.addresses ?? []).length > 0)
-    .map((item) => ({ value: item.name, label: item.name }));
+    .map((item) => ({ value: item.name, label: interfaceCaption(configuration, item.name) }));
   const sourceAddresses = [...new Map((configuration.interfaces ?? []).flatMap((item) =>
     (item.addresses ?? []).map((address) => {
       const ip = address.split("/")[0];
       return [ip, {
         value: ip,
-        label: `${address} — ${item.description ? `${item.name} — ${item.description}` : item.name}`,
+        label: `${address} — ${interfaceCaption(configuration, item.name)}`,
       }] as const;
     }))).values()];
 
@@ -73,8 +70,8 @@ export function SegmentEditor({ configuration, group, disabled, onClose }: {
   const setRules = (next: RoutingRule[]) => editor.setValue(next);
 
   const move = (index: number, delta: -1 | 1) => {
+    if (!canMoveRoutingRule(rules, index, delta)) return;
     const target = index + delta;
-    if (target < 0 || target >= rules.length) return;
     const next = [...rules];
     [next[index], next[target]] = [next[target], next[index]];
     setRules(next);
@@ -196,10 +193,10 @@ export function SegmentEditor({ configuration, group, disabled, onClose }: {
                 rows={rules.map((rule, index) => [
                   String(index + 1),
                   destinationLabel(rule),
-                  exitLabel(rule.exit),
+                  exitLabelFor(rule.exit, configuration),
                   <div className="row-actions" key={`${rule.name}-${index}`}>
-                    <Button disabled={index === 0} aria-label={`Выше ${index + 1}`} onClick={() => move(index, -1)}>↑</Button>
-                    <Button disabled={index === rules.length - 1} aria-label={`Ниже ${index + 1}`} onClick={() => move(index, 1)}>↓</Button>
+                    <Button disabled={!canMoveRoutingRule(rules, index, -1)} aria-label={`Выше ${index + 1}`} onClick={() => move(index, -1)}>↑</Button>
+                    <Button disabled={!canMoveRoutingRule(rules, index, 1)} aria-label={`Ниже ${index + 1}`} onClick={() => move(index, 1)}>↓</Button>
                     <DeleteButton label={`Удалить правило ${index + 1}`}
                       onClick={() => setRules(rules.filter((_, i) => i !== index))} />
                   </div>,
@@ -213,7 +210,7 @@ export function SegmentEditor({ configuration, group, disabled, onClose }: {
                     ? restRule.exit.interface ?? "" : restRule.exit.kind}
                   options={[
                     { value: "direct", label: "Напрямую (по маршруту)" },
-                    ...clientTunnels.map((item) => ({ value: `tunnel:${item.value}`, label: `Туннель ${item.value}` })),
+                    ...clientTunnels.map((item) => ({ value: `tunnel:${item.value}`, label: `Туннель ${item.label}` })),
                     ...exitInterfaces.map((item) => ({ value: item.value, label: `Интерфейс ${item.label}` })),
                   ]}
                   onChange={(value) => {

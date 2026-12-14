@@ -677,3 +677,21 @@ pre {
   color: var(--vs-text-secondary);
   overflow-wrap: anywhere;
 }
+
+/* Unified «Правила» surface: the collapsible summary carries the input name,
+   its global number range, the default exit and the capture state. Keep those
+   fragments on one line on wide screens and let them wrap on narrow ones. */
+.routing-group-range,
+.routing-group-exit {
+  color: var(--vs-text-tertiary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.routing-group-capture { font-size: 13px; font-weight: 600; color: var(--vs-text-secondary); }
+.routing-group-range { margin-left: 10px; }
+.routing-group-exit { margin-left: 18px; }
+.routing-surface .MuiAccordionSummary-content { gap: 4px; flex-wrap: wrap; align-items: center; }
+@media (max-width: 700px) {
+  .routing-group-range,
+  .routing-group-exit { margin-left: 0; }
+}

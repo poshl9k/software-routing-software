@@ -134,8 +134,8 @@ it("falls back to an honest status label when the apply state cannot be read", a
 it("saves from the routing wizard and opens review without an apply command", async () => {
   const fetch = open("/routing");
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("tab", { name: "Мастер маршрутизации" }));
-  await user.click(await screen.findByRole("tab", { name: "Мастер" }));
+  await user.click(await screen.findByRole("tab", { name: "Правила" }));
+  await user.click(screen.getAllByRole("button", { name: "Добавить правило" })[0]);
   await user.click(screen.getByRole("button", { name: "Далее" }));
   await user.type(
     screen.getByLabelText("Свои домены (по одному в строке)"),

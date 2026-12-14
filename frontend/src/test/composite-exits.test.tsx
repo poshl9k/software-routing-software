@@ -56,6 +56,16 @@ async function editGroup() {
   return screen.getByRole("dialog", { name: /Группа выходов:/ });
 }
 
+it("shows interface descriptions on composite exits without renaming the tunnel", async () => {
+  const config = configuration([composite]);
+  config.interfaces[0].description = "Провайдер";
+  config.interfaces[2].description = "Германия";
+  await mount(<ProxiesEditor />, config);
+  expect(screen.getByText(/remote · tun1 \(Германия\), через интерфейс eth0 \(Провайдер\)/)).toBeVisible();
+  const dialog = await editGroup();
+  expect(within(dialog).getByRole("option", { name: "через туннель remote · tun1 (Германия)" })).toBeDisabled();
+});
+
 it("creates ordered mixed exits with exact payload, no server devices, duplicates or implicit WAN", async () => {
   const fetch = await mount(<ProxiesEditor />);
   await userEvent.click(screen.getByRole("button", { name: "Редактировать" }));

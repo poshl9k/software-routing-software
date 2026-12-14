@@ -8,7 +8,7 @@ import RoutingMasterPage from "./RoutingMaster";
 
 type RoutingTab = "master" | "proxies" | "rulesets" | "groups";
 
-/** The «Маршрутизация» section: master wizard + proxy exits + rule-set sources.
+/** The «Маршрутизация» section: one «Правила» surface + proxy exits + sources.
  *  The legacy TProxy rules editor was removed: the backend renders sing-box
  *  (tproxy) from the master's routing_rules, so the legacy screen has no role. */
 export default function Routing() {
@@ -22,7 +22,7 @@ export default function Routing() {
         value={tab}
         change={setTab}
         tabs={[
-          { value: "master", label: "Мастер маршрутизации" },
+          { value: "master", label: "Правила" },
           { value: "proxies", label: "Прокси-выходы" },
           { value: "rulesets", label: "Источники списков" },
           { value: "groups", label: "Группы списков" },

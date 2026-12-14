@@ -6,6 +6,7 @@ import { api } from "../api";
 import { queryKeys } from "../query";
 import { displayTitle, sourceDisplayPair } from "../labels";
 import type {
+  Configuration,
   ProxyGroup,
   RoutingExit,
   ProxyOutbound,
@@ -44,7 +45,7 @@ import {
 } from "../rulesetEntry";
 import type { DraftEntry, EntryType } from "../rulesetEntry";
 import { SecretField } from "./ConnectionEditors";
-import { exitLabel } from "./RoutingMaster";
+import { exitLabel, exitLabelFor } from "./RoutingMaster";
 
 const OUTBOUND_TYPES: ProxyOutbound["type"][] = [
   "direct",
@@ -112,8 +113,8 @@ const subscriptionValid = (s: ProxySubscription) =>
   regexValid(s.filter_include) && regexValid(s.filter_exclude);
 
 const compositeMode = (g: ProxyGroup) => g.exits !== undefined && (g.exits.length > 0 || g.outbounds.length === 0);
-const groupDescription = (g: ProxyGroup) =>
-  g.exits?.length ? g.exits.map(exitLabel).join(", ") : g.outbounds.join(", ");
+const groupDescription = (g: ProxyGroup, configuration: Configuration) =>
+  g.exits?.length ? g.exits.map((exit) => exitLabelFor(exit, configuration)).join(", ") : g.outbounds.join(", ");
 
 const groupValid = (g: ProxyGroup, allTags: string[], memberChoices: RoutingExit[]) => {
   const exits = g.exits ?? [];
@@ -131,6 +132,8 @@ function CompositeMembers({ exits, choices, update }: {
   choices: RoutingExit[];
   update: (exits: RoutingExit[]) => void;
 }) {
+  const { configuration } = useConfiguration();
+  const caption = (exit: RoutingExit) => exitLabelFor(exit, configuration);
   const move = (index: number, delta: number) => {
     const reordered = [...exits];
     [reordered[index], reordered[index + delta]] = [reordered[index + delta], reordered[index]];
@@ -138,18 +141,18 @@ function CompositeMembers({ exits, choices, update }: {
   };
   return <>
     <Select label="Добавить участника" value="" placeholder={{ label: "Выберите выход", disabled: true }}
-      options={choices.map((exit, index) => ({ value: String(index), label: exitLabel(exit),
+      options={choices.map((exit, index) => ({ value: String(index), label: caption(exit),
         disabled: exits.some((item) => exitLabel(item) === exitLabel(exit)) }))}
       onChange={(value) => update([...exits, choices[Number(value)]])} />
     <DataTable heads={["Порядок", "Участник", "Действия"]}
       empty={<EmptyState title="Нет участников">Выберите хотя бы один выход. WAN автоматически не добавляется.</EmptyState>}
       rows={exits.map((exit, index) => [index + 1,
-        <>{exitLabel(exit)}{!choices.some((choice) => exitLabel(choice) === exitLabel(exit)) &&
+        <>{caption(exit)}{!choices.some((choice) => exitLabel(choice) === exitLabel(exit)) &&
           <InlineStatus tone="red" text="Выход недоступен для выбора; удалите или замените участника" />}</>,
         <FormActions>
-          <Button aria-label={`Вверх: ${exitLabel(exit)}`} disabled={index === 0} onClick={() => move(index, -1)}>Вверх</Button>
-          <Button aria-label={`Вниз: ${exitLabel(exit)}`} disabled={index === exits.length - 1} onClick={() => move(index, 1)}>Вниз</Button>
-          <DeleteButton label={`Удалить участника: ${exitLabel(exit)}`} onClick={() => update(exits.filter((_, i) => i !== index))} />
+          <Button aria-label={`Вверх: ${caption(exit)}`} disabled={index === 0} onClick={() => move(index, -1)}>Вверх</Button>
+          <Button aria-label={`Вниз: ${caption(exit)}`} disabled={index === exits.length - 1} onClick={() => move(index, 1)}>Вниз</Button>
+          <DeleteButton label={`Удалить участника: ${caption(exit)}`} onClick={() => update(exits.filter((_, i) => i !== index))} />
         </FormActions>,
       ])} />
   </>;
@@ -354,6 +357,7 @@ function SubscriptionCard({ subscription, editable, canFetch = true, onChange, o
 }
 
 function ProxiesView({ settings, readonly }: { settings: ProxySettings; readonly: boolean }) {
+  const { configuration } = useConfiguration();
   const [tab, setTab] = useState<"outbounds" | "subscriptions">("outbounds");
   const runtime = useQuery({
     queryKey: queryKeys.compositeRuntime(),
@@ -401,7 +405,7 @@ function ProxiesView({ settings, readonly }: { settings: ProxySettings; readonly
           rows={settings.groups.map((g) => [
             g.tag,
             <Badge>{g.type}</Badge>,
-            groupDescription(g),
+            groupDescription(g, configuration),
             g.url ? "https://•••" : "—",
           ])}
           empty={
@@ -1006,7 +1010,7 @@ export function ProxiesEditor() {
             {current.groups.map((g, index) =>
               <Card key={index} title={g.tag || "Новая группа"}
                 action={<Button onClick={() => setActiveEditor({ kind: "group", index })}>Изменить</Button>}>
-                <Typography>{g.type} · {groupDescription(g) || "Нет выходов"}</Typography>
+                <Typography>{g.type} · {groupDescription(g, configuration) || "Нет выходов"}</Typography>
               </Card>)}
             {current.groups.map((g, index) => {
               if (activeEditor?.kind !== "group" || activeEditor.index !== index) return null;
