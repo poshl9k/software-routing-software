@@ -285,10 +285,6 @@ a:hover {
   flex: 1;
 }
 
-.apply-wrap {
-  max-width: 880px;
-}
-
 .countdown {
   display: flex;
   gap: 14px;
@@ -591,7 +587,6 @@ pre {
 .routing-warnings { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .routing-warnings li { display: flex; align-items: flex-start; gap: 8px; }
 .routing-subject-summary { margin-bottom: 12px !important; }
-.routing-surface { max-width: 1120px; }
 .routing-surface nav ol { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; overflow: hidden; }
 .routing-surface nav li { align-self: stretch; padding: 12px; }
 .routing-surface .form-actions { margin-top: 12px; }
