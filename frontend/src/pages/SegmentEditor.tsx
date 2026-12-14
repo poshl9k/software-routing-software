@@ -10,7 +10,7 @@ import { useState } from "react";
 import { Button, Dialog, DialogContent, DialogTitle } from "@mui/material";
 import type { Configuration, RoutingExit, RoutingRule, RoutingSubject } from "../types";
 import { interfaceCaption, tunnelCaption } from "../routingLabels";
-import { canMoveRoutingRule, isCatchAll } from "../routingOrder";
+import { canMoveRoutingRule, hasDestination, isCatchAll } from "../routingOrder";
 import { DataTable } from "../components/DataTable";
 import { DeleteButton } from "../components/DeleteButton";
 import { EditorFooter } from "../components/EditorShell";
@@ -27,10 +27,6 @@ import { destinationLabel, exitLabelFor } from "./RoutingMaster";
 
 /** The catch-all rule: no destination matcher, IPv4 default only. */
 const CATCH_ALL = "0.0.0.0/0";
-
-const hasDestination = (rule: RoutingRule) =>
-  rule.ip_cidr.length + rule.domain_suffix.length +
-  rule.domain_exact.length + rule.rule_sets.length + (rule.rule_groups?.length ?? 0) > 0;
 
 export function SegmentEditor({ configuration, group, disabled, onClose }: {
   configuration: Configuration;

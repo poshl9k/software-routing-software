@@ -18,7 +18,7 @@ Method = Literal["apply_version", "confirm_version", "rollback", "status",
                  "clash_logs", "clash_proxies", "clash_select", "clash_delay",
                  "subscription_preview", "subscription_refresh", "set_panel_domain",
                  "set_master_bridge_publication", "master_bridge_publication_status",
-                 "hot_edit"]
+                 "hot_edit", "routing_status"]
 
 
 class ApplyParams(Model):
@@ -187,7 +187,7 @@ PARAMS = {"apply_version": ApplyParams, "confirm_version": ConfirmParams,
           "set_panel_domain": PanelDomainParams,
           "set_master_bridge_publication": MasterBridgePublicationParams,
           "master_bridge_publication_status": EmptyParams,
-          "hot_edit": HotEditParams}
+          "hot_edit": HotEditParams, "routing_status": EmptyParams}
 
 
 class RPCRequest(Model):

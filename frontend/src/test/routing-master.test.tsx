@@ -7,6 +7,7 @@ import { tokens } from "../theme";
 import { ChoiceCards } from "../components/ChoiceCards";
 import { FlowChain } from "../components/FlowChain";
 import Routing from "../pages/Routing";
+import { orderWarnings } from "../pages/RoutingMaster";
 import { RouterProvider } from "../state";
 import { emptyConfiguration } from "../fixtures";
 import type { CatalogResponse, Configuration, RoutingRule } from "../types";
@@ -69,6 +70,11 @@ function setup(configuration: Configuration = baseConfiguration(), options: { ca
     let payload: unknown = {};
     let status = 200;
     if (path === "/api/versions") payload = versions;
+    else if (path === "/api/runtime/routing") payload = {
+      version_id: 144, engine: "active", capture: "active", sample_lines: 500, error: null,
+      rules: [{ name: "applied_only", hits: 17, last_match: "2026-12-14T09:30:00Z" },
+        { name: "quiet", hits: 0, last_match: null }, { name: "unknown", hits: null, last_match: null }],
+    };
     else if (path === "/api/presets/catalog") { payload = options.catalog ?? testCatalog; status = options.catalogError ? 503 : 200; }
     else if (path === "/api/runtime/engine") payload = { installed: true, version: "1.14.2", running: false, pid: null, clash_api: false, ip_forward: true, nft_tproxy_tables: true };
     else if (path === "/api/draft") {
@@ -91,6 +97,51 @@ function savedDraft(fetch: ReturnType<typeof vi.fn>) {
   expect(call).toBeTruthy();
   return JSON.parse(String(call![1].body));
 }
+
+it("counts a rule group as a destination but still flags empty and missing groups", () => {
+  const cfg = baseConfiguration();
+  cfg.rule_groups = [{ name: "bundle", label: "Группа", sources: ["geo"] }];
+  const rule: RoutingRule = { name: "rule", subject: { kind: "server" }, domain_suffix: [],
+    domain_exact: [], ip_cidr: [], rule_sets: [], rule_groups: ["bundle"], exit: { kind: "direct" } };
+  expect(orderWarnings(cfg, [rule])).toEqual([]);
+  expect(orderWarnings(cfg, [{ ...rule, rule_groups: [] }])).toEqual([
+    expect.objectContaining({ text: expect.stringContaining("без назначения") }),
+  ]);
+  expect(orderWarnings(cfg, [{ ...rule, rule_groups: ["missing"] }])).toEqual([
+    expect.objectContaining({ text: expect.stringContaining("missing") }),
+  ]);
+});
+
+it("loads routing diagnostics only on demand and keeps live names separate from a draft", async () => {
+  const fetch = setup();
+  const user = userEvent.setup();
+  await openRules(user);
+  const reads = () => fetch.mock.calls.filter(([url]) => url === "/api/runtime/routing");
+  expect(reads()).toHaveLength(0);
+  expect(screen.queryByText("Противоречий не найдено.")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: /^Проверки/ }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Проверки маршрутизации" }));
+  expect(await dialog.findByText("applied_only")).toBeVisible();
+  expect(dialog.getByText(/версия №144/)).toBeVisible();
+  expect(dialog.getByText("17")).toBeVisible();
+  expect(dialog.getByText("0")).toBeVisible();
+  expect(dialog.getByText("Нет данных")).toBeVisible();
+  await user.click(dialog.getByRole("button", { name: "Обновить" }));
+  await waitFor(() => expect(reads()).toHaveLength(2));
+  await user.click(dialog.getByRole("button", { name: "Закрыть" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("keeps configuration checks visible when the router cannot report runtime data", async () => {
+  const fetch = setup();
+  const user = userEvent.setup();
+  await openRules(user);
+  fetch.mockResolvedValueOnce(Response.json({ message: "Нет связи с агентом" }, { status: 503 }));
+  await user.click(screen.getByRole("button", { name: /^Проверки/ }));
+  expect(await screen.findByText("Нет связи с агентом · http.503")).toBeVisible();
+  expect(screen.getByText("Противоречий не найдено.")).toBeVisible();
+  expect(screen.queryByText("Совпадения")).not.toBeInTheDocument();
+});
 
 async function openRules(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByRole("tab", { name: "Правила" });
@@ -544,6 +595,7 @@ it("criterion_S1_order_tab_warns_about_interleaved_server_rule_and_unusable_exit
   setup(configuration);
   const user = userEvent.setup();
   await openRules(user);
+  await user.click(screen.getByRole("button", { name: /^Проверки/ }));
   expect(screen.getAllByText(/без источника стоит не последним/).length).toBeGreaterThan(0);
   expect(screen.getAllByText(/интерфейса выхода ghost0 нет в конфигурации/).length).toBeGreaterThan(0);
   expect(screen.getAllByText(/Перехват выключен у сегментов: lan0 \(домашняя сеть\)/).length).toBeGreaterThan(0);
@@ -929,7 +981,9 @@ it("shows system name + friendly name everywhere while the document keeps raw na
   expect(screen.getByRole("button", { name: /Группа правил: vlan3 \(Гостевая сеть\)/ })).toBeVisible();
   expect(screen.getAllByText(/через интерфейс vlan3 \(Гостевая сеть\)/).length).toBeGreaterThan(0);
   // Warning: the caption, not the bare system name, names the uncaptured segment.
+  await user.click(screen.getByRole("button", { name: /^Проверки/ }));
   expect(screen.getAllByText(/Перехват выключен у сегментов: vlan3 \(Гостевая сеть\)/).length).toBeGreaterThan(0);
+  await user.click(screen.getByRole("button", { name: "Закрыть" }));
   // Input select: the interface is offered with both names.
   await user.click(screen.getAllByRole("button", { name: "Добавить правило" })[0]);
   await user.click(screen.getByRole("button", { name: "Весь трафик интерфейса" }));

@@ -661,6 +661,14 @@ def make_handlers(engine, database, updater=None, runtime_engine=None, clash_cli
         return ServiceStatus(executor=getattr(engine, 'executor', None),
                              filesystem=getattr(engine, 'fs', None))()
 
+    def routing_status():
+        # Reuses the health module's capture gates and applied-snapshot read:
+        # no second profile inventory, no host configuration is trusted from
+        # the web process. The agent owns every probe.
+        from .health import routing_snapshot
+        return routing_snapshot(getattr(engine, 'executor', None),
+                                getattr(engine, 'fs', None))
+
     def set_panel_domain(hostname=None):
         """Publish the panel under a public name (or clear it) — ADR-0025.
 
@@ -734,6 +742,7 @@ def make_handlers(engine, database, updater=None, runtime_engine=None, clash_cli
             'apply_update': apply_update,
             'update_source': update_source, 'source_status': source_status,
             'service_status': service_status,
+            'routing_status': routing_status,
             'engine_status': lambda: get_runtime_engine().status(),
             'engine_control': lambda action: get_runtime_engine().control(action),
             'clash_connections': lambda: get_clash_client().connections(),

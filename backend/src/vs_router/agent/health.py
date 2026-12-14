@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import sys
 from datetime import datetime, timezone
@@ -25,6 +26,11 @@ from pathlib import Path
 STATE_PATH = Path('/run/vs-router/health.json')
 HANDSHAKE_LIMIT_SECONDS = 600
 ENGINE_UNIT = 'vs-router-singbox'
+#: Diagnostics never stream raw logs: one bounded, most-recent sample only.
+JOURNAL_LIMIT = 10000
+#: sing-box rule-match entry. Only the index is consumed; the message is not
+#: returned, stored or logged anywhere in the response.
+MATCH_RE = re.compile(r'router:\s*match\[(\d{1,5})\]')
 
 
 def _output(result) -> str:
@@ -48,6 +54,207 @@ def _active(executor, unit: str):
     if code in (3, 4):
         return False
     return None
+
+
+def engine_state(executor) -> str:
+    """active / inactive / failed / unknown, from systemd only."""
+    active = _active(executor, ENGINE_UNIT)
+    if active is True:
+        return 'active'
+    if active is None:
+        return 'unknown'
+    try:
+        failed = executor.run(['systemctl', 'is-failed', '--quiet', ENGINE_UNIT], 10)
+    except OSError:
+        return 'inactive'
+    return 'failed' if getattr(failed, 'returncode', 1) == 0 else 'inactive'
+
+
+def capture_state(executor, required: bool) -> str:
+    """Active / inactive / partial / unknown from the real capture gates.
+
+    The two gates that actually carry captured traffic are the owned nft tables
+    and the TPROXY policy route. An unverifiable probe is never reported as
+    absent: a checker that cries wolf gets switched off (same rule as
+    :func:`inspect`).
+    """
+    if not required:
+        return 'inactive'
+    from . import tproxy_apply
+    from .policy_route import PolicyRouteLoader, _route_state
+    from ..generators import marks
+
+    present = tables(executor)
+    tables_ok = (None if present is None else
+                 not any(name not in present for name in tproxy_apply.owned_tables()))
+    try:
+        route_ok = PolicyRouteLoader(executor).present()
+        if route_ok:
+            table = str(marks.POLICY_ROUTES[0].table_id)
+            probe = executor.run(['ip', '-4', 'route', 'show', 'table', table], 5)
+            route_ok = None if probe.returncode else _route_state(_output(probe))
+    except Exception:  # noqa: BLE001 - an unanswered probe is unverifiable
+        route_ok = None
+    states = (tables_ok, route_ok)
+    if any(state is False for state in states):
+        return 'inactive' if all(state is False for state in states) else 'partial'
+    if any(state is None for state in states):
+        return 'unknown'
+    return 'active'
+
+
+def _main_pid(executor) -> int | None:
+    try:
+        result = executor.run(['systemctl', 'show', '-p', 'MainPID', '--value', ENGINE_UNIT], 10)
+    except OSError:
+        return None
+    if getattr(result, 'returncode', 1):
+        return None
+    value = _output(result).strip()
+    return int(value) if value.isdecimal() and int(value) > 0 else None
+
+
+def _journal(executor, since: str, pid: int) -> list[str] | None:
+    """Latest at most ``JOURNAL_LIMIT`` records of the current engine process.
+
+    ``None`` means journalctl did not answer; an empty list is a real, empty
+    sample. The argv is built from fixed keywords plus one validated integer,
+    so no operator-controlled text ever reaches a shell.
+    """
+    from .apply import ApplyError
+    argv = ['journalctl', '-b', '--no-pager', '--quiet', '--utc', '-o', 'short-iso',
+            '-u', ENGINE_UNIT, '--since', since, '-n', str(JOURNAL_LIMIT), f'_PID={pid}']
+    try:
+        result = executor.run(argv, 5)
+    except (OSError, ApplyError):
+        return None
+    if getattr(result, 'returncode', 1):
+        return None
+    return _output(result).splitlines()
+
+
+def _line_time(line: str) -> str | None:
+    """ISO-8601 UTC timestamp of one journal record, when it carries one."""
+    stamp = line.split(' ', 1)[0]
+    try:
+        parsed = datetime.fromisoformat(stamp)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat(timespec='seconds')
+
+
+def aggregate_matches(lines, names) -> tuple[dict, dict, int]:
+    """Count ``router: match[N]`` indices and keep the newest timestamp per name.
+
+    Only the index and the record's own time are read. No log text is retained
+    in the result, and an out-of-range index (a log line from a different
+    engine generation) is ignored rather than attributed to a wrong rule.
+    """
+    counts = {name: 0 for name in names}
+    last: dict[str, str | None] = {name: None for name in names}
+    scanned = 0
+    for line in lines:
+        if not line.strip() or line.startswith('-- '):
+            continue
+        scanned += 1
+        found = MATCH_RE.search(line)
+        if found is None:
+            continue
+        index = int(found.group(1))
+        if index >= len(names):
+            continue
+        name = names[index]
+        counts[name] += 1
+        at = _line_time(line)
+        if at is not None:
+            last[name] = at
+    return counts, last, scanned
+
+
+def routing_snapshot(executor=None, filesystem=None, *, stat=None) -> dict:
+    """Authenticated runtime routing summary; returns no configuration or secret.
+
+    Rule names come from regenerating the *applied* snapshot and are accepted
+    only when the regenerated ``route.rules`` equal the applied artifact: a
+    generator that changed since apply, or a hand-edited artifact, must not
+    silently mislabel hit counts. Every failure path returns a short code, not
+    an exception or a raw log line.
+    """
+    from .apply import APPLIED_DIR, LocalFileSystem, SubprocessExecutor
+    from ..schema import ConfigurationVersion
+    from ..generators.singbox import generate_singbox
+    from . import tproxy_apply
+
+    executor = SubprocessExecutor() if executor is None else executor
+    filesystem = LocalFileSystem() if filesystem is None else filesystem
+    stat = os.stat if stat is None else stat
+    result: dict = {'version_id': None, 'engine': engine_state(executor),
+                    'capture': 'unknown', 'rules': [], 'sample_lines': 0, 'error': None}
+
+    try:
+        snapshot = json.loads(filesystem.read(APPLIED_DIR / 'snapshot.json'))
+    except (OSError, ValueError, TypeError):
+        result['error'] = 'routing.snapshot_unavailable'
+        return result
+    version_id = snapshot.get('id') if isinstance(snapshot, dict) else None
+    if (isinstance(version_id, bool) or not isinstance(version_id, int)
+            or version_id < 1):
+        version_id = None
+    result['version_id'] = version_id
+    try:
+        version = ConfigurationVersion.model_validate(
+            snapshot, context={'skip_domain_validation': True})
+    except Exception:  # noqa: BLE001 - an older/edited snapshot is not usable
+        result['error'] = 'routing.snapshot_unavailable'
+        return result
+
+    result['capture'] = capture_state(executor, tproxy_apply.capture_required(version))
+
+    artifact = APPLIED_DIR / 'singbox.json'
+    try:
+        applied_rules = json.loads(filesystem.read(artifact))['route']['rules']
+        if not isinstance(applied_rules, list):
+            raise ValueError('route.rules')
+    except (OSError, ValueError, TypeError, KeyError):
+        result['error'] = 'routing.applied_unavailable'
+        return result
+
+    names: list[str] = []
+    try:
+        generated = generate_singbox(version, rule_names=names)
+    except Exception:  # noqa: BLE001 - generation must fail closed
+        result['error'] = 'routing.snapshot_unavailable'
+        return result
+    if generated['route']['rules'] != applied_rules or len(names) != len(applied_rules):
+        result['error'] = 'routing.rule_map_mismatch'
+        return result
+
+    try:
+        since = f'@{stat(artifact).st_mtime:.6f}'
+    except (OSError, ValueError, OverflowError):
+        result['error'] = 'routing.applied_unavailable'
+        return result
+
+    result['rules'] = [{'name': n, 'hits': None, 'last_match': None} for n in names]
+    pid = _main_pid(executor)
+    if pid is None:
+        result['error'] = 'routing.pid_unavailable'
+        return result
+    lines = _journal(executor, since, pid)
+    if lines is None:
+        result['error'] = 'routing.journal_unavailable'
+        return result
+
+    counts, last, scanned = aggregate_matches(lines, names)
+    result['sample_lines'] = scanned
+    if not any(counts.values()):
+        result['error'] = 'routing.no_matches'
+        return result
+    result['rules'] = [{'name': n, 'hits': counts[n], 'last_match': last[n]}
+                       for n in names]
+    return result
 
 
 def tables(executor):

@@ -7,7 +7,7 @@ from vs_router.api.configuration import structural_diff
 
 @pytest.mark.parametrize("method,params", [
     ("apply_version", {"version_id": 1}), ("confirm_version", {"version_id": 2}),
-    ("rollback", {}), ("status", {}),
+    ("rollback", {}), ("status", {}), ("routing_status", {}),
 ])
 def test_request_whitelist(method, params):
     request = build_request(method, params, request_id=1)

@@ -21,6 +21,7 @@ export function makeQueryClient() {
 export const queryKeys = {
   dhcpLeases: (term: string) => ["dhcp", "leases", term] as const,
   dhcpNotes: () => ["dhcp", "notes"] as const,
+  routingRuntime: () => ["runtime", "routing"] as const,
   rulesCounters: () => ["diag", "rules-counters"] as const,
   diff: (before: number | null, after: number | null) =>
     ["diff", before, after] as const,

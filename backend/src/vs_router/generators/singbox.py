@@ -265,10 +265,18 @@ def _wrap_subject_and_destination(subject_match, destination, action):
     return {**subject_match, **destination, **action}
 
 
-def _render_product_routing(configuration: Configuration) -> tuple[list[dict], list[dict]]:
-    """Render validated egress policy without capturing traffic or allocating addresses."""
+def _render_product_routing_named(
+        configuration: Configuration) -> tuple[list[dict], list[dict], list[str]]:
+    """Egress policy plus one name per emitted rule, in ``route.rules`` order.
+
+    The names are derived while the rules are rendered, so a rule that is
+    skipped (an interface subject with no sources) never contributes a name and
+    every prepended system rule keeps its own slot. Runtime diagnostics map a
+    ``router: match[N]`` index through this list; deriving names from the input
+    list instead would silently shift every index after a skip.
+    """
     if not configuration.routing_rules:
-        return [], []
+        return [], [], []
     # model_copy/model_construct can bypass the contract; never emit dangling
     # exits, colliding tags or an addressless interface as an unrestricted rule.
     validate_routing(configuration)
@@ -277,6 +285,7 @@ def _render_product_routing(configuration: Configuration) -> tuple[list[dict], l
                for tunnel in configuration.tunnels for peer in tunnel.peers
                if peer.subscriber is not None}
     rules = []
+    names: list[str] = []
     bound_outbounds = {}
     groups = {group.name: group.sources for group in configuration.rule_groups}
     # Device names that also exist as public VLESS inbound users (ADR-0034).
@@ -335,6 +344,7 @@ def _render_product_routing(configuration: Configuration) -> tuple[list[dict], l
         if target.kind == "block":
             rules.append(_wrap_subject_and_destination(
                 subject_match, destination, {"action": "reject"}))
+            names.append(rule.name)
             continue
         tag = routing_exit_tag(target) or IMPLICIT_DIRECT_TAG
         if target.kind in ("tunnel", "interface"):
@@ -343,6 +353,7 @@ def _render_product_routing(configuration: Configuration) -> tuple[list[dict], l
             bound_outbounds.setdefault(tag, _bound_direct(tag, interface, target.source))
         rules.append(_wrap_subject_and_destination(
             subject_match, destination, {"action": "route", "outbound": tag}))
+        names.append(rule.name)
 
     # Unmatched devices are rejected BEFORE legacy bypass/routing/defaults,
     # including devices with no individual rule. The dynamic local rule-set
@@ -354,13 +365,21 @@ def _render_product_routing(configuration: Configuration) -> tuple[list[dict], l
     # containment/kill-switch machinery; bind_interface is not a replacement
     # for those protections if a tunnel/engine goes down.
     rules.append({"rule_set": [SUBSCRIBER_PEERS_RULE_SET_TAG], "action": "reject"})
+    names.append("system:subscriber-peers-reject")
     # Same fail-closed rule for the public VLESS face: an inbound user is a
     # subscriber device too, and a session whose device has no policy must not
     # fall through to the legacy/default exit just because its source address
     # is not a tunnel peer.
     if inbound_users:
         rules.append({"user": sorted(inbound_users), "action": "reject"})
-    return rules, list(bound_outbounds.values())
+        names.append("system:inbound-users-reject")
+    return rules, list(bound_outbounds.values()), names
+
+
+def _render_product_routing(configuration: Configuration) -> tuple[list[dict], list[dict]]:
+    """Backward-compatible view: rules and bound outbounds without names."""
+    rules, outbounds, _ = _render_product_routing_named(configuration)
+    return rules, outbounds
 
 
 
@@ -413,8 +432,15 @@ def _render_inbound(inbound, reveal_user=None, reveal_key=None) -> dict:
 def generate_singbox(version: ConfigurationVersion,
                      secret_provider: Callable[[ProxyOutbound], dict] | None = None,
                      inbound_user_secret: Callable[[Any], str] | None = None,
-                     inbound_secret: Callable[[Any], str] | None = None) -> dict:
+                     inbound_secret: Callable[[Any], str] | None = None,
+                     *, rule_names: list[str] | None = None) -> dict:
     """Render sing-box policy. No provider means redacted preview; provider means apply only.
+
+    ``rule_names``, when supplied, is filled with one name per emitted
+    ``route.rules`` entry in the exact same order (system rules included,
+    skipped rules absent). It is a read-only byproduct: generation stays
+    deterministic and I/O-free. Runtime diagnostics use it to map a logged
+    ``router: match[N]`` index back to the operator's rule name.
 
     A guarded-off TProxy configuration is still rendered for preview. Legacy
     proxy groups/defaults require ``proxies.enabled``; product rules explicitly
@@ -436,6 +462,7 @@ def generate_singbox(version: ConfigurationVersion,
     # other rule so a bypass row wins in the preview and matches the nftables
     # capture exclusion.
     bypass_rules = []
+    bypass_names: list[str] = []
     for row in configuration.tproxy.bypass:
         matchers = []
         if row.source_ip_cidr:
@@ -453,23 +480,30 @@ def generate_singbox(version: ConfigurationVersion,
         match = {key: value for matcher in matchers for key, value in matcher.items()}
         match.update({"action": "route", "outbound": IMPLICIT_DIRECT_TAG})
         bypass_rules.append(match)
+        bypass_names.append(f"bypass:{row.name}")
 
+    # One name per emitted rule, in the same order. Built alongside `rules`
+    # through every insert/append/reorder below, never re-derived from input.
+    names = list(bypass_names)
     rules = list(bypass_rules)
     product_has_domain = any(
         rule.domain_suffix or rule.domain_exact or rule.rule_sets
         for rule in configuration.routing_rules)
     if configuration.tproxy.sniff:
         rules.insert(0, {"action": "sniff"})
+        names.insert(0, "system:sniff")
     elif any(any((part.domain_suffix, part.domain_exact, part.domain_keyword, part.domain_regex))
              for r in configuration.tproxy.rules for part in (r, *r.logical_rules)) \
             or product_has_domain:
-        # Domain and rule-set matching need sniffed domains (ADR-0020); product
-        # rules carry their own, so the system sniff covers them the same way.
+        # Domain and rule-set matching need sniffed visibility (ADR-0020).
         rules.append({"action": "sniff"})
+        names.append("system:sniff")
     if configuration.tproxy.udp_timeout_seconds is not None:
-        rules.insert(1 if configuration.tproxy.sniff else 0,
+        position = 1 if configuration.tproxy.sniff else 0
+        rules.insert(position,
                      {"action": "route-options",
                       "udp_timeout": f"{configuration.tproxy.udp_timeout_seconds}s"})
+        names.insert(position, "system:route-options")
     for rule in sorted(configuration.tproxy.rules, key=lambda r: r.order):
         match = _render_rule_match(rule)
         if rule.action == "block":
@@ -479,16 +513,22 @@ def generate_singbox(version: ConfigurationVersion,
         else:
             match.update({"action": "route", "outbound": IMPLICIT_DIRECT_TAG})
         rules.append(match)
+        names.append(f"tproxy:{rule.name}")
 
-    product_rules, bound_outbounds = _render_product_routing(configuration)
+    product_rules, bound_outbounds, product_names = _render_product_routing_named(configuration)
     if product_rules:
         # Interception is the host's job. Nonterminal sniff/options prepare the
         # captured stream; product rules decide egress in configuration order.
         # Only traffic left after product policy and device rejection reaches
         # legacy bypass/TProxy rules. Keep their relative order unchanged.
-        preparation = [r for r in rules if r.get("action") in ("sniff", "route-options")]
-        legacy = [r for r in rules if r.get("action") not in ("sniff", "route-options")]
-        rules = preparation + product_rules + legacy
+        preparation = [i for i, r in enumerate(rules)
+                       if r.get("action") in ("sniff", "route-options")]
+        legacy = [i for i, r in enumerate(rules)
+                  if r.get("action") not in ("sniff", "route-options")]
+        names = ([names[i] for i in preparation] + product_names
+                 + [names[i] for i in legacy])
+        rules = ([rules[i] for i in preparation] + product_rules
+                 + [rules[i] for i in legacy])
 
     outbounds = [{"type": "direct", "tag": IMPLICIT_DIRECT_TAG}]
     final = IMPLICIT_DIRECT_TAG
@@ -557,7 +597,11 @@ def generate_singbox(version: ConfigurationVersion,
         inbounds.append({"type": "direct", "tag": DNS_STUB_TAG, "listen": marks.DNS_STUB_ADDR,
                          "listen_port": marks.DNS_STUB_PORT})
         rules.insert(0, {"inbound": [DNS_STUB_TAG], "action": "sniff"})
+        names.insert(0, "system:dns-sniff")
         rules.insert(1, {"inbound": [DNS_STUB_TAG], "protocol": "dns", "action": "hijack-dns"})
+        names.insert(1, "system:dns-hijack")
+    if rule_names is not None:
+        rule_names[:] = names
     result = {
         "inbounds": inbounds,
         "outbounds": outbounds,

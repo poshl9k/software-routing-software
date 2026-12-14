@@ -17,7 +17,7 @@ import type {
   RuleSetStatus, RuleSetUpdate, CatalogResponse, PresetSourcesResponse,
   UpdateStatus, UpdateStart, ServiceStatusResponse,
   ProxySubscription, SubscriptionPreview, SubscriptionRefresh, SubscriptionMember,
-  RuntimeEngine, RuntimeConnections, RuntimeLogEntry, RuntimeProxies, RuntimeProxyDelay,
+  RuntimeEngine, RoutingRuntime, RuntimeConnections, RuntimeLogEntry, RuntimeProxies, RuntimeProxyDelay,
   Tariff, Subscription, TunnelAvailability,
 } from "./types";
 import type { HotEditRequest, HotEditResponse } from "./hotEdit";
@@ -199,6 +199,7 @@ export const api = {
   updateStatus: () => request<UpdateStatus>("/api/update"),
   applyUpdate: (release: string) => post<UpdateStart>("/api/update", { release }),
   // Runtime API — keep additive: subscriptions use this client independently.
+  routingRuntime: (signal?: AbortSignal) => request<RoutingRuntime>("/api/runtime/routing", { signal }),
   runtimeEngine: () => request<RuntimeEngine>("/api/runtime/engine"),
   runtimeEngineControl: (action: "start" | "stop" | "restart") =>
     post<RuntimeEngine>(`/api/runtime/engine/${action}`, {}),

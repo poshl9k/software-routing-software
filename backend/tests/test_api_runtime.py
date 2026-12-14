@@ -49,6 +49,7 @@ async def test_runtime_routes_auth_validation_no_store(monkeypatch):
         assert (await client.get('/api/runtime/engine')).status_code == 200
         principal.role = 'admin'
         routes = [('get', '/api/runtime/engine', None, 'engine_status', {}),
+                  ('get', '/api/runtime/routing', None, 'routing_status', {}),
                   ('post', '/api/runtime/engine/restart', None, 'engine_control', {'action': 'restart'}),
                   ('get', '/api/runtime/connections', None, 'clash_connections', {}),
                   ('post', '/api/runtime/connections/abc/close', None, 'clash_close', {'id': 'abc'}),

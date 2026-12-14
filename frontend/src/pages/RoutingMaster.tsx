@@ -15,7 +15,8 @@ import { useQuery } from "@tanstack/react-query";
 import { queryKeys } from "../query";
 import { displayTitle } from "../labels";
 import { interfaceCaption, tunnelCaption } from "../routingLabels";
-import { insertRoutingRule } from "../routingOrder";
+import { hasDestination, insertRoutingRule } from "../routingOrder";
+import { RoutingChecks } from "./RoutingChecks";
 import { RoutingRuleTable } from "./RoutingRuleTable";
 import { ChoiceCards } from "../components/ChoiceCards";
 import { FlowChain } from "../components/FlowChain";
@@ -291,8 +292,7 @@ export function exitComplete(exit: RoutingExit): boolean {
 
 export function ruleComplete(rule: RoutingRule): boolean {
   return nameValid(rule.name) &&
-    (rule.domain_suffix.length + rule.domain_exact.length + rule.ip_cidr.length +
-      rule.rule_sets.length + (rule.rule_groups ?? []).length > 0) &&
+    hasDestination(rule) &&
     domainListValid(rule.domain_suffix) && domainListValid(rule.domain_exact) &&
     cidrListValid(rule.ip_cidr) && exitComplete(rule.exit);
 }
@@ -428,8 +428,7 @@ function DestinationFields({ rule, change, configuration }: {
     .flatMap((item) => item.rule_sets.map((set) => set.tag)));
   const manualSources = (configuration.rule_sets ?? [])
     .filter((source) => !builtinTags.has(source.name));
-  const empty = rule.domain_suffix.length + rule.domain_exact.length +
-    rule.ip_cidr.length + rule.rule_sets.length + (rule.rule_groups ?? []).length === 0;
+  const empty = !hasDestination(rule);
   const applyChosen = (ids: string[]) => {
     const nextDomains = new Set(services.filter((item) => ids.includes(item.id)).flatMap((item) => item.dns_domains));
     const nextTags = services.filter((item) => ids.includes(item.id)).flatMap((item) => item.rule_sets.map((set) => set.tag));
@@ -809,8 +808,7 @@ export function orderWarnings(configuration: Configuration, rules: RoutingRule[]
       warnings.push({ tone: "amber", ruleName: rule.name, text:
         `Правило «${rule.name}»: устройства ${subject.peer} нет в конфигурации.` });
     }
-    if (!rule.ip_cidr.length && !rule.domain_suffix.length &&
-      !rule.domain_exact.length && !rule.rule_sets.length) {
+    if (!hasDestination(rule)) {
       warnings.push({ tone: "amber", ruleName: rule.name, text: `Правило «${rule.name}» без назначения — оно не сработает.` });
     }
     const exit = rule.exit;
@@ -880,6 +878,7 @@ export default function RoutingMasterPage() {
   const navigate = useNavigate();
   const editor = useDraftEditor<RoutingRule[]>();
   const [dnsPolicyOpen, setDnsPolicyOpen] = useState(false);
+  const [checksOpen, setChecksOpen] = useState(false);
   const [systemInfoOpen, setSystemInfoOpen] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [step, setStep] = useState<WizardStep>(0);
@@ -916,8 +915,7 @@ export default function RoutingMasterPage() {
   const validSubject = subject.kind === "server" ||
     (subject.kind === "device" && peers.some((peer) => peer.subscriber === subject.subscriber && peer.peer === subject.peer)) ||
     (subject.kind === "interface" && interfaces.some((item) => item.name === subject.interface));
-  const validDestination = rule.domain_suffix.length + rule.domain_exact.length +
-    rule.ip_cidr.length + rule.rule_sets.length + (rule.rule_groups ?? []).length > 0 &&
+  const validDestination = hasDestination(rule) &&
     domainListValid(rule.domain_suffix) && domainListValid(rule.domain_exact) && cidrListValid(rule.ip_cidr);
   const stepValid = [validSubject, validDestination, exitComplete(rule.exit), nameValid(rule.name)][step];
   const unique = !rules.some((item) => item.name === rule.name);
@@ -1033,6 +1031,9 @@ export default function RoutingMasterPage() {
       <Typography variant="body2" color="text.secondary" className="routing-subtitle">
         Правила проверяются сверху вниз до первого совпадения.
       </Typography>
+      <Button aria-haspopup="dialog" onClick={() => setChecksOpen(true)}>
+        Проверки{warnings.length > 0 ? ` (${warnings.length})` : ""}
+      </Button>
       {!readOnly && <Button disabled={disabled} variant="contained" onClick={() => openWizard()}>Добавить правило</Button>}
     </div>
     {editor.isEdit && !wizardOpen && <InfoNote severity="warning">
@@ -1083,14 +1084,7 @@ export default function RoutingMasterPage() {
         Системные строки выполняются после всех пользовательских правил и не редактируются.
       </Typography>
     </Card>
-    <Card title="Проверки">
-      {warnings.length
-        ? <ul className="routing-warnings">{warnings.map((warning) => <li key={warning.text}>
-          <Badge tone={warning.tone}>{warning.tone === "red" ? "ошибка" : "внимание"}</Badge>
-          <span>{warning.text}</span>
-        </li>)}</ul>
-        : <InfoNote>Противоречий не найдено.</InfoNote>}
-    </Card>
+    {checksOpen && <RoutingChecks warnings={warnings} onClose={() => setChecksOpen(false)} />}
     {editor.isEdit && <EditorFooter saving={editor.saving} valid={pageValid && !readOnly}
       cancel={editor.cancel} save={save} />}
 

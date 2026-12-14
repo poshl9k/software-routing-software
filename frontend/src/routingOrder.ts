@@ -11,6 +11,10 @@
  */
 import type { Configuration, RoutingRule } from "./types";
 
+export const hasDestination = (rule: RoutingRule) =>
+  rule.ip_cidr.length + rule.domain_suffix.length +
+  rule.domain_exact.length + rule.rule_sets.length + (rule.rule_groups?.length ?? 0) > 0;
+
 type GroupKind = "interface" | "device" | "inbound" | "server";
 
 interface Group {

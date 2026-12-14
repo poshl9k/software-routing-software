@@ -39,6 +39,12 @@ def engine_status(response: Response):
     return call(response, 'engine_status', EmptyParams())
 
 
+@router.get('/runtime/routing')
+def routing(response: Response):
+    """Aggregated rule hits from the live engine; never a raw log stream."""
+    return call(response, 'routing_status', EmptyParams())
+
+
 @router.post('/runtime/engine/{action}', dependencies=[Depends(admin)])
 def engine_control(action: Action, response: Response):
     return call(response, 'engine_control', EngineControlParams(action=action))

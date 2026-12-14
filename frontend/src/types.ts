@@ -683,6 +683,15 @@ export interface UpdateStart {
 }
 
 // Runtime agent DTOs (backend agent/engine.py and agent/clash.py; separate from configuration).
+export interface RoutingRuntime {
+  version_id: number | null;
+  engine: "active" | "inactive" | "failed" | "unknown";
+  capture: "active" | "inactive" | "partial" | "unknown";
+  sample_lines: number;
+  error: string | null;
+  rules: Array<{ name: string; hits: number | null; last_match: string | null }>;
+}
+
 export interface RuntimeEngine {
   installed: boolean;
   version: string | null;
