@@ -1,4 +1,4 @@
-import { Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, Typography } from "@mui/material";
+import { Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, Typography } from "@mui/material";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useConfiguration } from "../state";
@@ -1190,6 +1190,20 @@ const RULESET_FORMATS: readonly RuleSetSource["format"][] = [...NETWORK_FORMATS,
 type DraftRuleSetSource = Omit<RuleSetSource, "entries"> & { entries?: DraftEntry[] };
 type RuleSetRow = Omit<RuleSetStatus, "entries"> & { entries?: DraftEntry[] };
 
+const sourceFormats = [
+  { value: "", label: "Все форматы" },
+  ...RULESET_FORMATS.map(value => ({ value, label: value === "local" ? "Локальный" : value.toUpperCase() })),
+];
+const sourceStatuses = [
+  { value: "", label: "Все статусы" },
+  ...Object.entries(RULESET_STATUS).map(([value, { label }]) => ({
+    value, label: label[0].toUpperCase() + label.slice(1),
+  })),
+  { value: "stale", label: "Устарел" },
+];
+const sourcePageSizes = ["10", "25", "50"].map(value => ({ value, label: value }));
+const isLocalSource = (row: RuleSetRow) => row.format === "local" || row.status === "local";
+
 const rulesetTime = (ts: number | null | undefined) =>
   ts == null ? "—" : new Date(ts * 1000).toLocaleString("ru-RU");
 
@@ -1207,6 +1221,13 @@ export function RuleSets() {
   const [refreshError, setRefreshError] = useState<unknown>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const sources = useQuery({ queryKey: queryKeys.rulesets(), queryFn: api.rulesets });
+  const [filters, setFilters] = useState({ query: "", format: "", status: "" });
+  const [pageSize, setPageSize] = useState(10);
+  const [page, setPage] = useState(0);
+  const filterBy = (patch: Partial<typeof filters>) => {
+    setFilters(previous => ({ ...previous, ...patch }));
+    setPage(0);
+  };
   const presets = useQuery({ queryKey: queryKeys.presetSources(), queryFn: api.presetSources });
   const catalog = useQuery({ queryKey: queryKeys.presetCatalog(), queryFn: api.presetCatalog });
   const editor = useDraftEditor<DraftRuleSetSource[]>();
@@ -1243,6 +1264,21 @@ export function RuleSets() {
     }),
     ...(sources.data ?? []).filter((row) => !declared.some((source) => source.name === row.name)),
   ];
+
+  const query = filters.query.trim().toLowerCase();
+  const matches = rows.filter(row => {
+    const local = isLocalSource(row);
+    if (filters.format && filters.format !== (local ? "local" : row.format)) return false;
+    if (filters.status === "stale") {
+      if (local || !row.stale) return false;
+    } else if (filters.status && filters.status !== row.status) return false;
+    return !query || row.name.toLowerCase().includes(query) ||
+      sourceDisplayPair(row, catalogServices).toLowerCase().includes(query);
+  });
+  const pageCount = Math.ceil(matches.length / pageSize);
+  const currentPage = Math.max(0, Math.min(page, pageCount - 1));
+  const start = currentPage * pageSize;
+  const visible = matches.slice(start, start + pageSize);
 
   const commitSources = (list: DraftRuleSetSource[]): RuleSetSource[] =>
     list.map((source) => source.format === "local"
@@ -1357,11 +1393,21 @@ export function RuleSets() {
           Обновление доступно только для сетевых источников и не меняет настройки.
           Локальные списки хранятся в конфигурации и собираются агентом без сети.
         </InfoNote>
+        {rows.length > 0 && <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1.5, mt: 2 }}>
+          <Field label="Поиск источников" type="search" placeholder="Название или тег"
+            value={filters.query} onChange={query => filterBy({ query })} sx={{ flex: "2 1 220px" }} />
+          <Select label="Формат списка" options={sourceFormats} value={filters.format}
+            onChange={format => filterBy({ format })} sx={{ flex: "1 1 150px" }} />
+          <Select label="Статус" options={sourceStatuses} value={filters.status}
+            onChange={status => filterBy({ status })} sx={{ flex: "1 1 162px" }} />
+          <Button sx={{ alignSelf: "flex-start" }} disabled={!filters.query && !filters.format && !filters.status}
+            onClick={() => filterBy({ query: "", format: "", status: "" })}>Сбросить</Button>
+        </Box>}
         <div className="table-wide">
           <DataTable
             heads={["Название", "Формат/тип", "Статус", "Последняя попытка", "Последний успех", "Действия"]}
-            rows={rows.map((row) => {
-              const local = row.format === "local" || row.status === "local";
+            rows={visible.map((row) => {
+              const local = isLocalSource(row);
               const status = RULESET_STATUS[row.status] ?? { label: "нет данных", tone: "blue" as const };
               return [
                 sourceDisplayPair(row, catalogServices) || row.name,
@@ -1387,11 +1433,25 @@ export function RuleSets() {
                 </div>,
               ];
             })}
-            empty={<EmptyState title="Источники списков не настроены">
+            empty={rows.length ? <EmptyState title="Источники не найдены">
+              Измените запрос или сбросьте фильтры.
+            </EmptyState> : <EmptyState title="Источники списков не настроены">
               Добавьте сетевой или локальный источник, чтобы правила могли ссылаться на списки.
             </EmptyState>}
           />
         </div>
+        {matches.length > 0 && <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 2, mt: 2 }}>
+          <Typography role="status" variant="body2" sx={{ mr: "auto" }}>
+            {start + 1}–{start + visible.length} из {matches.length}
+          </Typography>
+          <Select label="Строк на странице" options={sourcePageSizes} value={String(pageSize)}
+            sx={{ width: 166 }} helperText="" onChange={value => { setPageSize(Number(value)); setPage(0); }} />
+          <Box component="nav" aria-label="Страницы источников" sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+            <Button disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Назад</Button>
+            <Typography variant="body2">{currentPage + 1} / {pageCount}</Typography>
+            <Button disabled={currentPage + 1 >= pageCount} onClick={() => setPage(currentPage + 1)}>Далее</Button>
+          </Box>
+        </Box>}
         <FormActions>
           <Button disabled={!canEdit} onClick={addSource}>Добавить источник</Button>
         </FormActions>

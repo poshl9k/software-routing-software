@@ -572,6 +572,37 @@ const GEO: RuleSetStatus = {
   declared: true,
 };
 
+it("paginates sources and filters across pages without changing the target", async () => {
+  setup({ rulesets: Array.from({ length: 26 }, (_, i): RuleSetStatus => ({
+    ...GEO, name: `feed-${i + 1}`, label: i === 25 ? "Почта" : null,
+    format: i === 25 ? "json" : "geosite", stale: i === 25,
+  })) });
+  const user = userEvent.setup();
+  await screen.findByRole("tab", { name: "Прокси-выходы" });
+  await openTab(user, "Источники списков");
+  expect(await screen.findByText("feed-1")).toBeVisible();
+  expect(screen.queryByText("feed-11")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Далее" }));
+  expect(screen.getByText("11–20 из 26")).toBeVisible();
+  const search = screen.getByLabelText("Поиск источников");
+  await user.type(search, "ПОЧТА");
+  expect(screen.getByText("1–1 из 1")).toBeVisible();
+  await user.clear(search);
+  await user.type(search, "FEED-2");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Статус" }), "stale");
+  expect(screen.getByRole("button", { name: "Обновить feed-26" })).toBeVisible();
+  await user.selectOptions(screen.getByRole("combobox", { name: "Формат списка" }), "geosite");
+  expect(screen.getByText("Источники не найдены")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Сбросить" }));
+  expect(search).toHaveValue("");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Строк на странице" }), "25");
+  await user.click(screen.getByRole("button", { name: "Далее" }));
+  expect(screen.getByText("26–26 из 26")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Далее" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "Изменить" }));
+  expect(await screen.findByDisplayValue("feed-26")).toBeVisible();
+});
+
 it("lists rule-set sources with status/stale and refreshes via the typed RPC", async () => {
   const fetch = setup({ rulesets: [GEO] });
   const user = userEvent.setup();
