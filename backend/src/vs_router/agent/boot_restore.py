@@ -269,6 +269,7 @@ def recover_interrupted_apply():
     from ..schema import ConfigurationVersion
     from ..generators.nftables import generate_nftables
     engine = ApplyEngine()
+    engine.upgrade_firewall_snapshots()
     marker = engine.status()
     if not marker or marker['status'] in ('confirmed', 'rolled_back'):
         return

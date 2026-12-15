@@ -817,6 +817,37 @@ class ApplyEngine:
             except (OSError, subprocess.SubprocessError, ValueError, ApplyError):
                 pass
 
+    def upgrade_firewall_snapshots(self):
+        """Alembic cannot update root-owned rollback metadata. Never regenerate files.
+
+        Each atomic replacement is independently retryable after interruption.
+        A pending version and its rollback target must remain distinct.
+        """
+        from ..firewall_0007 import upgrade_firewall_0007
+
+        updates = {}
+        for directory in (CONFIRMED_DIR, APPLIED_DIR):
+            path = directory / 'snapshot.json'
+            try:
+                document = json.loads(self.fs.read(path))
+            except FileNotFoundError:
+                continue
+            if not isinstance(document, dict):
+                continue
+            version = document.get('version_snapshot') if directory == CONFIRMED_DIR else document
+            if not isinstance(version, dict):
+                continue
+            try:
+                if not upgrade_firewall_0007(version.get('configuration')):
+                    continue
+                ConfigurationVersion.model_validate(version)
+            except (ValueError, KeyError, TypeError):
+                # Never expose validation inputs from a secret-bearing snapshot.
+                raise ValueError('firewall.snapshot_migration_failed') from None
+            updates[path] = json.dumps(document)
+        for path, content in updates.items():
+            self.fs.write(path, content)
+
     def _backup(self, version_id, files=None):
         files = self.files if files is None else files
         contents = {n: self.fs.read(APPLIED_DIR / f) for n, f in files.items()}

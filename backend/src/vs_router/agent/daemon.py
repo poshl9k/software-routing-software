@@ -722,6 +722,8 @@ def make_handlers(engine, database, updater=None, runtime_engine=None, clash_cli
     # Startup reconciliation: an interrupted hot edit must never leave the
     # host ahead of the DB (or block every later apply) after a crash/reboot.
     recover_hot_edit()
+    if isinstance(engine, ApplyEngine):
+        engine.upgrade_firewall_snapshots()
 
     def rollback():
         recover_hot_edit()

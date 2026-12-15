@@ -7,10 +7,11 @@ the reserved pseudo-zone `router`, are dropped because they could never pass
 validation. `schema_version` stays 1: the rule shape changes, not the envelope.
 """
 import json
-import re
 
 from alembic import op
 import sqlalchemy as sa
+
+from vs_router.firewall_0007 import upgrade_firewall_0007
 
 revision = "0007"
 down_revision = "0006"
@@ -33,59 +34,11 @@ def _store(bind, row_id, data):
         {"c": json.dumps(data, separators=(",", ":")), "i": row_id})
 
 
-def _unique_name(base, interface, used):
-    clean = re.sub(r"[^A-Za-z0-9_]", "_", interface)
-    stem = base[:max(1, 31 - len(clean) - 1)]
-    candidate = f"{stem}_{clean}"
-    attempt = 2
-    while candidate in used or len(candidate) > 31:
-        suffix = f"_{clean}_{attempt}"
-        candidate = base[:max(1, 31 - len(suffix))] + suffix
-        attempt += 1
-    used.add(candidate)
-    return candidate
-
-
 def upgrade():
     bind = op.get_bind()
     for row_id, configuration in _rows(bind):
         data = _load(configuration)
-        interfaces = data.get("interfaces") if isinstance(data, dict) else None
-        rules = data.get("firewall_rules") if isinstance(data, dict) else None
-        if not isinstance(interfaces, list) or not isinstance(rules, list):
-            continue
-        by_zone = {}
-        for interface in interfaces:
-            if isinstance(interface, dict) and interface.get("zone") and interface.get("name"):
-                by_zone.setdefault(interface["zone"], []).append(interface["name"])
-        used = {rule.get("name") for rule in rules
-                if isinstance(rule, dict) and isinstance(rule.get("name"), str)
-                and "ingress_zone" not in rule}
-        migrated = []
-        changed = False
-        for rule in rules:
-            if not isinstance(rule, dict):
-                migrated.append(rule)
-                continue
-            if "ingress_zone" not in rule:
-                migrated.append(rule)
-                continue
-            zone = rule.pop("ingress_zone")
-            members = by_zone.get(zone, [])
-            if not members:
-                changed = True
-                continue
-            for index, interface in enumerate(members):
-                item = dict(rule)
-                item["ingress_interface"] = interface
-                if index == 0:
-                    used.add(item["name"])
-                else:
-                    item["name"] = _unique_name(item["name"], interface, used)
-                migrated.append(item)
-            changed = True
-        if changed:
-            data["firewall_rules"] = migrated
+        if upgrade_firewall_0007(data):
             _store(bind, row_id, data)
 
 

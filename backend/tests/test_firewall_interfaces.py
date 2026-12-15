@@ -44,6 +44,93 @@ def test_rule_applies_only_to_its_interface_within_a_shared_zone():
     assert not any('"eth2"' in line for line in lines)
 
 
+def test_agent_upgrades_legacy_rollback_without_promoting_draft():
+    from vs_router.agent.apply import APPLIED_DIR, CONFIRMED_DIR, ApplyEngine
+    from vs_router.agent.daemon import make_handlers
+    from test_agent_apply import FakeExecutor, FakeFS, snapshot
+
+    fs = FakeFS()
+    engine = ApplyEngine(filesystem=fs, executor=FakeExecutor())
+    legacy = snapshot(144)
+    legacy['configuration'] = {
+        'interfaces': [{'name': name, 'zone': 'lan'} for name in ('eth1', 'eth2')],
+        'firewall_rules': [{'name': 'office', 'ingress_zone': 'lan', 'action': 'pass'}],
+    }
+    applied = APPLIED_DIR / 'snapshot.json'
+    confirmed = CONFIRMED_DIR / 'snapshot.json'
+    files = {'nftables': 'unchanged rollback file'}
+    fs.write(applied, json.dumps(legacy))
+    fs.write(confirmed, json.dumps({'version_id': 144, 'version_snapshot': legacy, 'files': files}))
+    make_handlers(engine, None)
+    backup = json.loads(fs.read(confirmed))
+    version = ConfigurationVersion.model_validate(backup['version_snapshot'])
+    assert [r.ingress_interface for r in version.configuration.firewall_rules] == ['eth1', 'eth2']
+    assert backup['files'] == files
+    assert backup['version_snapshot'] == json.loads(fs.read(applied))
+    # A pending apply may have a different live version. Never replace it with the backup.
+    fs.write(applied, json.dumps(snapshot(145)))
+    before = fs.files.copy()
+    make_handlers(engine, None)
+    assert fs.files == before
+
+
+def test_rpc_apply_and_rollback_after_firewall_upgrade():
+    from vs_router.agent import daemon
+    from vs_router.agent.apply import APPLIED_DIR, CONFIRMED_DIR, ApplyEngine
+    from vs_router.db import Base, ConfigurationRow
+    from test_agent_apply import FakeExecutor, FakeFS
+    from test_management import STATE, version
+
+    fs = FakeFS()
+    engine = ApplyEngine(filesystem=fs, executor=FakeExecutor(), management_provider=lambda: STATE,
+                         panel_probe=lambda: True)
+    old = version().model_dump(mode='json')
+    old['id'] = 144
+    assert engine.apply_version(old).status == 'confirmed'
+    old['configuration']['firewall_rules'] = [
+        {'name': 'office', 'ingress_zone': 'lan', 'action': 'pass'}]
+    path = CONFIRMED_DIR / 'snapshot.json'
+    backup = json.loads(fs.read(path))
+    backup['version_snapshot'] = old
+    fs.write(path, json.dumps(backup))
+    fs.write(APPLIED_DIR / 'snapshot.json', json.dumps(old))
+    database = sa.create_engine('sqlite://')
+    Base.metadata.create_all(database)
+    with sa.orm.Session(database) as db:
+        db.add(ConfigurationRow(id=145, status='draft', configuration=version().configuration.model_dump(mode='json')))
+        db.commit()
+    handlers = daemon.make_handlers(engine, database)
+    response = daemon.dispatch(json.dumps({
+        'jsonrpc': '2.0', 'id': 1, 'method': 'apply_version',
+        'params': {'version_id': 145, 'safe_mode': True},
+    }).encode(), handlers)
+    assert response.error is None
+    assert response.result['status'] == 'pending'
+    assert engine.rollback('test').status == 'rolled_back'
+    restored = ConfigurationVersion.model_validate_json(fs.read(APPLIED_DIR / 'snapshot.json'))
+    assert restored.id == 144
+    assert restored.configuration.firewall_rules[0].ingress_interface == STATE.interface
+
+
+def test_invalid_legacy_snapshot_does_not_partially_rewrite_rollback():
+    from vs_router.agent.apply import APPLIED_DIR, CONFIRMED_DIR, ApplyEngine
+    from test_agent_apply import FakeFS, snapshot
+
+    fs = FakeFS()
+    legacy = snapshot(144)
+    legacy['configuration'] = {
+        'interfaces': [{'name': 'eth1', 'zone': 'lan'}],
+        'firewall_rules': [{'name': 'office', 'ingress_zone': 'lan', 'action': 'pass'}],
+    }
+    fs.write(CONFIRMED_DIR / 'snapshot.json', json.dumps({'version_snapshot': legacy}))
+    legacy['configuration']['firewall_rules'][0]['action'] = 'invalid'
+    fs.write(APPLIED_DIR / 'snapshot.json', json.dumps(legacy))
+    before = fs.files.copy()
+    with pytest.raises(ValueError, match='^firewall[.]snapshot_migration_failed$'):
+        ApplyEngine(filesystem=fs).upgrade_firewall_snapshots()
+    assert fs.files == before
+
+
 def test_migration_expands_zone_rules_to_interfaces(tmp_path):
     url = f"sqlite:///{tmp_path / 'legacy.db'}"
     config = Config(str(ROOT / 'alembic.ini'))
