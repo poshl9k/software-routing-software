@@ -1,3 +1,5 @@
+import { linkedTicket, ticketPath } from "./supportLink";
+
 export type MasterErrorBody = { error?: { code?: string; message?: string }; code?: string; message?: string };
 export class MasterApiError extends Error {
   constructor(public status: number, public code: string, message: string) {
@@ -9,7 +11,7 @@ export class MasterApiError extends Error {
 let redirecting = false;
 export function resetRedirectForTests() { redirecting = false; }
 
-export async function masterRequest<T>(path: `/api/${string}`, init: RequestInit = {}): Promise<T> {
+export async function masterRequest<T>(path: `/api/${string}`, { redirectOn401 = true, ...init }: RequestInit & { redirectOn401?: boolean } = {}): Promise<T> {
   let response: Response;
   try {
     response = await fetch(path, {
@@ -25,9 +27,9 @@ export async function masterRequest<T>(path: `/api/${string}`, init: RequestInit
   if (!response.ok) {
     const payload = body as MasterErrorBody | undefined;
     const code = payload?.error?.code ?? payload?.code ?? `http.${response.status}`;
-    if (response.status === 401 && !path.startsWith("/api/portal/") && location.pathname !== "/login" && !redirecting) {
+    if (redirectOn401 && response.status === 401 && !path.startsWith("/api/portal/") && location.pathname !== "/login" && !redirecting) {
       redirecting = true;
-      location.assign("/login");
+      location.assign(ticketPath("/login", location.pathname === "/" ? linkedTicket(location.search) : null));
     }
     throw new MasterApiError(response.status, code, payload?.error?.message ?? payload?.message ?? "Ошибка запроса");
   }
@@ -71,9 +73,32 @@ export type MasterDevice = {
 export type PortalAccount = { id: number; display_name: string; email?: string | null };
 export type PortalMe = {
   account: PortalAccount;
-  subscription: { status: "active" | "expired"; expires_at: string;
+  usage?: {
+    demo_state: "eligible" | "active" | "exhausted" | "legacy" | null;
+    demo_reason?: "time" | "bytes" | null;
+    cumulative_used_bytes: number;
+    cumulative_limit_bytes: number | null;
+  };
+  subscription: { kind?: "paid" | "demo" | "legacy_demo"; status: "active" | "expired"; expires_at: string;
     tariff: { name: string; device_limit: number; term_days: number } | null } | null;
 };
+export type BillingOffer = {
+  code: string; name: string; device_limit: number; days: number; price: number;
+  quote: { action: "purchase" | "renew" | "upgrade"; credit: number; due: number; end: string } | null;
+  reason: string | null;
+};
+type BillingGateway = { provider?: "expressoplata"; test?: boolean };
+export type BillingOrder = BillingGateway & {
+  ref: string; name: string; days: number; due: number; currency: "RUB";
+  state: "creating" | "pending" | "review" | "paid" | "expired";
+  created_at: string; valid_until: string; payment_url: string | null;
+};
+export type BillingOrderRequest = Required<BillingGateway> & {
+  code: string; days: number; request_key: string; expected_due: number;
+};
+// Legacy peers omit checkout_enabled and order; absence must keep the read-only estimate.
+export type BillingPreview = BillingGateway & { as_of: string; email_required: boolean; offers: BillingOffer[];
+  checkout_enabled?: boolean; order?: BillingOrder | null };
 export type PortalDevice = {
   id: number; name: string | null; label: string; status: "active" | "inactive" | "pending" | "removed" | "unavailable";
   allowed_ips: string[]; applied: boolean; last_handshake: number | null;
@@ -142,6 +167,11 @@ export const portalApi = {
     method: "POST", body: JSON.stringify({ token }),
   }),
   me: () => masterRequest<PortalMe>("/api/portal/me"),
+  billingPreview: (signal: AbortSignal) => masterRequest<BillingPreview>("/api/portal/billing/preview", { signal }),
+  createBillingOrder: (body: BillingOrderRequest) => masterRequest<BillingOrder>(
+    "/api/portal/billing/orders", { method: "POST", body: JSON.stringify(body) }),
+  latestBillingOrder: () => masterRequest<{ order: BillingOrder | null }>(
+    "/api/portal/billing/orders/latest"),
   devices: () => masterRequest<PortalDevices>("/api/portal/devices"),
   createDevice: (label: string) => masterRequest<PortalOperation>(
     "/api/portal/devices", { method: "POST", body: JSON.stringify({ label }) }),
@@ -244,7 +274,7 @@ export const masterApi = {
   configureTelegram: (body: { bot_token: string; public_url: string }) =>
     masterRequest<MasterTelegramSettings>("/api/master-admin/settings/telegram",
       { method: "PUT", body: JSON.stringify(body) }),
-  nodes: () => masterRequest<MasterNode[]>("/api/master-admin/nodes"),
+  nodes: (options?: { redirectOn401?: boolean }) => masterRequest<MasterNode[]>("/api/master-admin/nodes", options),
   addNode: (body: { name: string; bridge_url: string; capacity: number;
     role?: "entry" | "egress" | "both"; public_entry?: string | null }) =>
     masterRequest<MasterNode & { token: string }>("/api/master-admin/nodes", { method: "POST", body: JSON.stringify(body) }),

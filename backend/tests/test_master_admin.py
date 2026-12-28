@@ -47,7 +47,24 @@ async def initialize(client):
     return response
 
 
-async def test_master_bot_settings_are_admin_only_encrypted_and_redacted(master):
+async def test_tariff_referenced_by_unpaid_order_cannot_be_deleted(master):
+    from vs_master.billing import create_order
+
+    client, engine, *_ = master
+    await initialize(client)
+    tariff = await create_tariff(client, name='Стандарт', limit=5)
+    with Session(engine) as db, db.begin():
+        db.add(Account(id=1, display_name='Test', telegram_chat_id='1',
+                       email='test@example.org', password_hash='unused'))
+    create_order(engine, account_id=1, request_key='test', code='standard', days=30, now=NOW)
+    response = await client.delete(f"/api/master-admin/tariffs/{tariff['id']}")
+    assert response.status_code == 409
+    assert response.json()['error']['code'] == 'master.tariff_in_use'
+
+
+@pytest.mark.parametrize('username', ['vell_serv_bot', None])
+async def test_master_bot_settings_are_admin_only_encrypted_and_redacted(master, monkeypatch, username):
+    monkeypatch.setattr('vs_master.meta.fetch_bot_username', lambda _: username)
     client, engine, _, key, _ = master
     token = '123456:synthetic-master-bot-token-not-live'
     path = '/api/master-admin/settings/telegram'
@@ -57,7 +74,8 @@ async def test_master_bot_settings_are_admin_only_encrypted_and_redacted(master)
     assert (await client.put(path, json={**body, 'public_url': 'http://bad.example'})).status_code == 422
     result = await client.put(path, json=body)
     assert result.status_code == 200
-    assert result.json() == {'configured': True, 'public_url': 'https://my.example'}
+    assert result.json() == {'configured': True, 'public_url': 'https://my.example',
+                             'bot_username': username}
     assert token not in result.text
     listed = await client.get(path)
     assert listed.json() == result.json()

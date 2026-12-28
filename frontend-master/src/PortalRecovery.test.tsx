@@ -37,6 +37,17 @@ test.each(["known@example.test", "unknown@example.test"])("forgot password gives
   expect(screen.getByRole("link", { name: "Вернуться ко входу" })).toHaveAttribute("href", "/portal/login?method=password");
 });
 
+test("telegram submit on the password screen does not also submit the password", async () => {
+  const { mock, container } = mount("/portal/login?method=password", async input =>
+    input === "/api/public/meta" ? json({ bot_username: null, bot_url: null }) : failure(401));
+  await userEvent.type(screen.getByRole("textbox", { name: "Код из бота" }), "00000000");
+  await userEvent.click(screen.getByRole("button", { name: "Войти по коду" }));
+  expect(await screen.findByText(/Код не подошёл/)).toBeInTheDocument();
+  expect(mock.mock.calls.filter(([, init]) => init?.method === "POST").map(([path]) => path))
+    .toEqual(["/api/portal/login/telegram"]);
+  expect(container.querySelector("form form")).toBeNull();
+});
+
 test("forgot password fails safely and permits retry without claiming delivery", async () => {
   const user = userEvent.setup();
   const { mock } = mount("/portal/password/forgot", async () => failure(503));
@@ -72,6 +83,7 @@ test.each([null, "verified@example.test"])("email binding keeps verified state %
 test.each([401, 503])("email binding handles HTTP %s safely", async status => {
   const user = userEvent.setup();
   mount("/portal", async input => {
+    if (input === "/api/public/meta") return json({ bot_username: null, bot_url: null });
     if (input === "/api/portal/me") return json({ account, subscription: null });
     if (input === "/api/portal/devices") return json({ devices: [] });
     return failure(status);
@@ -79,6 +91,7 @@ test.each([401, 503])("email binding handles HTTP %s safely", async status => {
   await user.type(await screen.findByRole("textbox", { name: /Электронная почта/ }), "new@example.test");
   await user.click(screen.getByRole("button", { name: "Подтвердить почту" }));
   if (status === 401) {
+    expect(await screen.findByRole("textbox", { name: "Код из бота" })).toBeVisible();
     await waitFor(() => expect(window.location.pathname).toBe("/portal/login"));
     expect(screen.queryByRole("button", { name: "Подтвердить почту" })).not.toBeInTheDocument();
   } else {

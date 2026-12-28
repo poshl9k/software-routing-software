@@ -280,6 +280,6 @@ def grant_state(db, account_id):
     grant = db.get(DemoGrant, account_id)
     if grant is None:
         return None
-    return {'state': grant.state, 'claimed_at': grant.claimed_at,
+    return {'state': grant.state, 'reason': grant.reason, 'claimed_at': grant.claimed_at,
             'first_device_at': grant.first_device_at, 'expires_at': grant.expires_at,
             'used_bytes': cumulative_bytes(db, account_id), 'limit_bytes': DEMO_LIMIT_BYTES}

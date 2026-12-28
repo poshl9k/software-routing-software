@@ -2,6 +2,8 @@ import { Alert, Box, Button, Card as MuiCard, Chip, CircularProgress, Dialog, Di
   DialogContent, DialogTitle, Stack, TextField, Typography } from "@mui/material";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { PortalBilling } from "./PortalBilling";
+import { SupportJournal } from "./SupportJournal";
 import { MasterApiError, portalApi, type PortalDevice, type PortalExportFormat, type PortalMe, type PortalOperation, type PortalSubscription } from "./api";
 
 function Page({ title, children }: { title: string; children: ReactNode }) {
@@ -46,22 +48,21 @@ export function PortalLogin() {
     <Alert severity="info" role="note">
       Откройте ссылку из Telegram-бота, чтобы войти в кабинет, — или войдите по почте и паролю.
     </Alert>
-    {params.get("method") === "password" ? <Box component="form" onSubmit={submit}
-      className="form" sx={{ maxWidth: 440, mt: 3 }} aria-busy={busy}>
-      <TextField label="Имя абонента" name="username" autoComplete="username" required fullWidth
-        inputProps={{ maxLength: 64 }} disabled={busy} />
-      <TextField label="Пароль" name="password" type="password" autoComplete="current-password"
-        required fullWidth inputProps={{ maxLength: 1024 }} disabled={busy} />
-      <ErrorNotice error={error} />
-      <Button type="submit" variant="contained" disabled={busy}>{busy ? "Вход…" : "Войти"}</Button>
-      <Button component={Link} to="/portal/password/forgot">Забыли пароль?</Button>
-      <Button component={Link} to="/portal/register">Создать аккаунт по почте</Button>
-      <PortalTelegramCode />
-    </Box> : <Stack spacing={3} sx={{ mt: 3, alignItems: "stretch" }}>
-      <Button component={Link} to={PASSWORD_LOGIN_PATH} variant="contained" sx={{ alignSelf: "flex-start" }}>Войти по паролю</Button>
+    <Stack spacing={3} sx={{ mt: 3, alignItems: "stretch" }}>
+      {params.get("method") === "password" ? <Box component="form" onSubmit={submit}
+        className="form" sx={{ maxWidth: 440 }} aria-busy={busy}>
+        <TextField label="Имя абонента" name="username" autoComplete="username" required fullWidth
+          inputProps={{ maxLength: 64 }} disabled={busy} />
+        <TextField label="Пароль" name="password" type="password" autoComplete="current-password"
+          required fullWidth inputProps={{ maxLength: 1024 }} disabled={busy} />
+        <ErrorNotice error={error} />
+        <Button type="submit" variant="contained" disabled={busy}>{busy ? "Вход…" : "Войти"}</Button>
+        <Button component={Link} to="/portal/password/forgot">Забыли пароль?</Button>
+      </Box> : <Button component={Link} to={PASSWORD_LOGIN_PATH} variant="contained"
+        sx={{ alignSelf: "flex-start" }}>Войти по паролю</Button>}
       <Button component={Link} to="/portal/register" sx={{ alignSelf: "flex-start" }}>Создать аккаунт по почте</Button>
       <PortalTelegramCode />
-    </Stack>}
+    </Stack>
   </Page>;
 }
 
@@ -395,6 +396,39 @@ function PortalEmailBinding({ email }: { email: string | null }) {
   </MuiCard>;
 }
 
+const gib = 1024 ** 3;
+const trafficFormat = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
+const devicePlural = new Intl.PluralRules("ru-RU");
+function deviceUnit(count: number) {
+  switch (devicePlural.select(count)) {
+    case "one": return "устройство";
+    case "few": return "устройства";
+    default: return "устройств";
+  }
+}
+
+function TrialSummary({ me, eligible }: { me: PortalMe; eligible: boolean }) {
+  const { subscription, usage } = me;
+  const limit = usage?.cumulative_limit_bytes;
+  const total = limit ? `${trafficFormat.format(limit / gib)} ГиБ` : null;
+  const left = limit && usage ? Math.max(0, limit - usage.cumulative_used_bytes) : null;
+  const available = left !== null && left > 0 && left < gib / 100
+    ? "< 0,01" : left !== null ? trafficFormat.format(left / gib) : null;
+  return <>
+    <Typography variant="h2">Пробный доступ</Typography>
+    {eligible ? <Typography color="text.secondary">
+      Для одного устройства. Отсчёт начнётся после добавления. Срок — 72 часа{total && ` или ${total} трафика, что закончится раньше`}.
+    </Typography> : subscription?.status === "active" ? <>
+      <Typography color="text.secondary">Действует до {new Date(subscription.expires_at).toLocaleString("ru-RU", {
+        dateStyle: "short", timeStyle: "short",
+      })}</Typography>
+      {available !== null && <Typography className="limit-note">Осталось {available} из {total}</Typography>}
+    </> : <Typography color="text.secondary">
+      {usage?.demo_reason === "bytes" ? "Пробный трафик закончился." : "Пробный период завершён."}
+    </Typography>}
+  </>;
+}
+
 export function PortalHome() {
   const navigate = useNavigate();
   const [me, setMe] = useState<PortalMe | null>(null);
@@ -417,6 +451,10 @@ export function PortalHome() {
       return;
     }
     const known: Record<string, string> = {
+      "demo.not_eligible": "Пробный доступ недоступен для этого аккаунта.",
+      "demo.already_used": "Пробный доступ уже использован.",
+      "demo.exhausted": "Лимит трафика исчерпан.",
+      "demo.tariff_unavailable": "Пробный доступ временно недоступен. Попробуйте позже.",
       "portal.device_limit": "Достигнут лимит устройств по тарифу.",
       "portal.subscription_expired": "Подписка не активна. Обновите страницу.",
       "portal.export_unavailable": "Конфигурация пока недоступна. Попробуйте позже.",
@@ -570,8 +608,13 @@ export function PortalHome() {
   const subscription = me?.subscription;
   const active = subscription?.status === "active";
   const count = devices?.length ?? 0;
+  // Eligibility permits the first POST only, never exports or existing device actions.
+  const eligible = me?.usage?.demo_state === "eligible" &&
+    (subscription === null || subscription?.status === "expired");
+  const trial = subscription?.kind === "demo" ||
+    (subscription?.kind === undefined && active && me?.usage?.demo_state === "active");
   const limit = subscription?.tariff?.device_limit;
-  const canAdd = active && devices !== null && limit !== undefined && count < limit;
+  const canAdd = devices !== null && (eligible ? count === 0 : active && limit !== undefined && count < limit);
   const remaining = subscription ? Math.ceil((new Date(subscription.expires_at).getTime() - Date.now()) / 86_400_000) : null;
 
   return <Page title={me ? `Здравствуйте, ${me.account.display_name}` : "Личный кабинет"}>
@@ -588,42 +631,47 @@ export function PortalHome() {
     {me && <>
       <MuiCard className="surface subscription" elevation={0}>
         <Typography variant="overline" color="text.secondary">ПОДПИСКА</Typography>
-        <Box className="subscription-line">
-          <Box>
-            <Typography variant="h2">{subscription?.tariff?.name ?? "Тариф не указан"}</Typography>
-            <Typography color="text.secondary">{subscription
-              ? `Действует до ${new Date(subscription.expires_at).toLocaleDateString("ru-RU")}`
-              : "Срок действия не указан"}</Typography>
+        {eligible || trial ? <TrialSummary me={me} eligible={eligible} /> : <>
+          <Box className="subscription-line">
+            <Box>
+              <Typography variant="h2">{subscription?.tariff?.name ?? "Тариф не указан"}</Typography>
+              <Typography color="text.secondary">{subscription
+                ? `Действует до ${new Date(subscription.expires_at).toLocaleDateString("ru-RU")}`
+                : "Срок действия не указан"}</Typography>
+            </Box>
+            <Chip label={active ? "Активна" : subscription ? "Истекла" : "Не назначена"}
+              color={active ? "success" : subscription ? "error" : "default"} variant="outlined" />
           </Box>
-          <Chip label={active ? "Активна" : subscription ? "Истекла" : "Не назначена"}
-            color={active ? "success" : subscription ? "error" : "default"} variant="outlined" />
-        </Box>
-        {!subscription && <Alert severity="info" sx={{ mt: 2 }}>Подписка пока не активна</Alert>}
-        {subscription?.status === "expired" && <Alert severity="error" sx={{ mt: 2 }}>
-          Подписка истекла. Обратитесь к администратору для продления.
-        </Alert>}
-        {active && remaining !== null && remaining <= 7 && <Alert severity="warning" sx={{ mt: 2 }}>
-          Подписка истекает через {remaining} дн.
-        </Alert>}
-        {subscription?.tariff && <Typography className="limit-note" color="text.secondary">
-          На этом тарифе разрешено {limit} устройства. Используется: {count}.
-        </Typography>}
+          {!subscription && <Alert severity="info" sx={{ mt: 2 }}>Подписка пока не активна</Alert>}
+          {subscription?.status === "expired" && <Alert severity="error" sx={{ mt: 2 }}>
+            Подписка истекла. Обратитесь к администратору для продления.
+          </Alert>}
+          {active && remaining !== null && remaining > 0 && remaining <= 7 && <Alert severity="warning" sx={{ mt: 2 }}>
+            Подписка истекает через {remaining} дн.
+          </Alert>}
+          {subscription?.tariff && <Typography className="limit-note" color="text.secondary">
+            На этом тарифе разрешено {limit} {deviceUnit(subscription.tariff.device_limit)}. Используется: {devices === null ? "нет данных" : count}.
+          </Typography>}
+        </>}
+        <PortalBilling key={me.account.id} onPaid={() => void load()} />
       </MuiCard>
 
       <MuiCard className="surface devices" elevation={0}>
         <Box className="section-head">
           <Box><Typography variant="h2">Устройства</Typography>
-            <Typography color="text.secondary" variant="body2">Ключи и адреса сохраняются при деактивации</Typography>
+            {count > 0 && <Typography color="text.secondary" variant="body2">
+              {trial && active ? "В пробном периоде можно подключить одно устройство." : "Ключи и адреса сохраняются при деактивации"}
+            </Typography>}
           </Box>
           <Button variant="contained" disabled={!canAdd || working !== null} onClick={() => setDialog("add")}>Добавить устройство</Button>
         </Box>
-        {active && limit !== undefined && count >= limit && <Alert severity="warning" sx={{ mt: 2 }}>
+        {active && !trial && limit !== undefined && count >= limit && <Alert severity="warning" sx={{ mt: 2 }}>
           Достигнут лимит тарифа. Удалите устройство или обратитесь к администратору.
         </Alert>}
         {devices === null ? !error && <Box className="loading"><CircularProgress aria-label="Загрузка устройств" /></Box>
           : devices.length === 0 ? <Box sx={{ py: 5, textAlign: "center", color: "text.secondary" }}>
             <Typography fontWeight={600} color="text.primary">Устройств пока нет</Typography>
-            <Typography sx={{ mt: 1 }}>Добавьте первое устройство, чтобы подключиться к VPN.</Typography>
+            {canAdd && <Typography sx={{ mt: 1 }}>Добавьте первое устройство, чтобы подключиться к VPN.</Typography>}
           </Box> : <Stack spacing={1.2} sx={{ mt: 2 }}>{devices.map(device => {
             const nodeDown = device.status === "unavailable";
             const exportReady = active && !!device.name && !device.pending_op && !nodeDown;
@@ -670,6 +718,7 @@ export function PortalHome() {
             </Box>;
           })}</Stack>}
       </MuiCard>
+      <SupportJournal key={me.account.id} />
       <PortalEmailBinding email={me.account.email ?? null} />
     </>}
 

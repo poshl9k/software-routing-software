@@ -1,10 +1,9 @@
-import { Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Stack, TextField, Typography } from "@mui/material";
+import { Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Stack, TextField, Typography } from "@mui/material";
 import { useEffect, useState, type FormEvent } from "react";
 import { masterApi, MasterApiError, type AdminContentDocument, type AdminContentKind, type AdminRelease } from "./api";
 import { ErrorNotice } from "./pages";
 import { Markdown } from "./markdown";
 
-const KIND_LABEL: Record<AdminContentKind, string> = { news: "новости", wiki: "инструкции" };
 const SLUG_HINT = "латиница, цифры и дефис: kak-podklyuchit-telefon";
 const PLATFORMS = [
   { value: "android", label: "Android (apk)" },

@@ -10,6 +10,34 @@ A private `/start` message from the Telegram user creates an account idempotentl
 
 **General Stars billing is disabled.** The default still rejects every pre-checkout query and retains unexpected successful payments once in `master_payment_receipts`, without granting access. An offline-tested, explicitly gated **single real-price test purchase** is described below; this is not a billing launch or tariff selector.
 
+## Support operator alerts (off by default)
+
+These are signals for **new** tickets, not subscriber replies. They use the existing
+master bot loop, independently of `VS_MASTER_TELEGRAM_NOTIFICATIONS` and payments.
+Only enable after migration `0034_support_alerts` and explicit approval:
+
+1. Verify the intended operator's identity and private `/start` with the master bot.
+   The master account must be active and have a matching verified private chat.
+   A subscriber who starts the bot cannot opt themselves in or gain admin access.
+2. Configure `VS_MASTER_SUPPORT_OPERATOR=<numeric_bot_id>:<private_chat_id>` in the
+   shared master environment. These are **two IDs, never a bot token**. Web and bot
+   need the same setting and `VS_MASTER_HOST_ROLES` with one admin DNS hostname
+   served over standard HTTPS. Apply environment changes to both processes.
+   Removing the setting disables enqueue and delivery. A different bot cannot
+   claim these alerts. There is no catch-up for tickets created while off.
+3. Before going live, check the button opens `https://<admin-host>/?ticket=<id>`
+   and requires an administrator session. The signal contains only the number
+   and source or a reviewed topic (`Оплата`, `Подключение`, `Доступ`, `Устройства`,
+   `Подписка`) if set before delivery. No arbitrary subject, message, email,
+   sender ID or sign-in proof is forwarded. Reply in the admin journal only.
+
+`master_support_alerts` has one row per eligible ticket, committed with its first
+message. Monitor counts by `status` and age of due `pending` rows. The sender
+rechecks the route, private link and open ticket before sending; obsolete signals
+are `suppressed` rather than redirected. There are up to five attempts with
+backoff and a two-minute lease. A lost ACK may cause a duplicate. `failed` does
+not remove the conversation. Downgrade refuses to discard existing alert rows.
+
 ## Device management (offline-tested candidate)
 
 This slice extends the original ADR-0035 MVP bot non-goal with subscriber device

@@ -1,10 +1,13 @@
 import { Alert, Box, Button, CircularProgress, GlobalStyles, Stack, TextField, Typography } from "@mui/material";
 import { useEffect, useState, type FormEvent } from "react";
-import { BrowserRouter, Navigate, Route, Routes, useNavigate } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { linkedTicket, ticketPath } from "./supportLink";
 import { MasterApiError, masterApi } from "./api";
 import { NodesPage, RuleSetsPage, SubscribersPage, TariffsPage } from "./pages";
 import { EditorialPage } from "./Editorial";
 import { TelegramPage } from "./TelegramPage";
+import { Payments } from "./Payments";
+import { SupportJournal } from "./SupportJournal";
 import { MagicSignIn, PortalEmailConfirm, PortalHome, PortalLogin, PortalPasswordForgot, PortalPasswordReset, PortalRegister, PortalRegisterConfirm } from "./SubscriberPortal";
 import { takeMagicProof, takePortalLink } from "./magic";
 import { hostMode } from "./host";
@@ -18,6 +21,7 @@ function ErrorNotice({ error }: { error: unknown }) {
 
 function AuthForm({ setup = false }: { setup?: boolean }) {
   const navigate = useNavigate();
+  const { search } = useLocation();
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState<unknown>(null);
@@ -28,7 +32,7 @@ function AuthForm({ setup = false }: { setup?: boolean }) {
     setBusy(true); setError(null);
     try {
       if (setup) await masterApi.setup(password); else await masterApi.login(password);
-      navigate("/", { replace: true });
+      navigate(ticketPath("/", setup ? null : linkedTicket(search)), { replace: true });
     } catch (reason) {
       if (reason instanceof MasterApiError && reason.code === "admin.already_initialized") navigate("/login", { replace: true });
       else setError(reason);
@@ -48,19 +52,25 @@ function AuthForm({ setup = false }: { setup?: boolean }) {
 
 function Dashboard() {
   const navigate = useNavigate();
-  const [ready, setReady] = useState<boolean | null>(null);
-  const [tab, setTab] = useState<"nodes" | "subscribers" | "tariffs" | "content" | "telegram" | "rules">("nodes");
+  const ticket = linkedTicket(useLocation().search);
+  const [ready, setReady] = useState(false);
+  const [tab, setTab] = useState<"nodes" | "subscribers" | "tariffs" | "payments" | "support" | "content" | "telegram" | "rules">(ticket ? "support" : "nodes");
   useEffect(() => {
-    masterApi.nodes().then(() => { setReady(true); }).catch((reason) => {
-      if (reason instanceof MasterApiError && reason.status === 401) navigate("/login", { replace: true });
-      else navigate("/login", { replace: true });
+    if (ready) return;
+    let active = true;
+    masterApi.nodes({ redirectOn401: false }).then(() => {
+      if (active) setReady(true);
+    }).catch(() => {
+      if (active) navigate(ticketPath("/login", ticket), { replace: true });
     });
-  }, [navigate]);
+    return () => { active = false; };
+  }, [navigate, ready, ticket]);
   async function logout() {
     try { await masterApi.logout(); navigate("/login", { replace: true }); } catch { navigate("/login", { replace: true }); }
   }
-  if (ready === false) return <Navigate to="/setup" replace />;
-  return <Box className="page"><Box component="main" className="content">
+  if (!ready) return <Box className="loading"><CircularProgress aria-label="Проверка сессии" /></Box>;
+  return <Box className="page"><Box component="main" className="content"
+    sx={tab === "payments" ? { width: "calc(100% - 40px)" } : undefined}>
     <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
       <Typography component="h1" variant="h1" sx={{ fontSize: { xs: "2rem", sm: "3rem", md: "3.6rem" } }}>Мастер-портал</Typography>
       <Button onClick={() => void logout()} aria-label="Выйти из аккаунта">Выйти</Button>
@@ -69,12 +79,13 @@ function Dashboard() {
       <Button role="tab" aria-selected={tab === "nodes"} variant={tab === "nodes" ? "contained" : "text"} onClick={() => setTab("nodes")}>Ноды</Button>
       <Button role="tab" aria-selected={tab === "subscribers"} variant={tab === "subscribers" ? "contained" : "text"} onClick={() => setTab("subscribers")}>Абоненты</Button>
       <Button role="tab" aria-selected={tab === "tariffs"} variant={tab === "tariffs" ? "contained" : "text"} onClick={() => setTab("tariffs")}>Тарифы</Button>
+      <Button role="tab" aria-selected={tab === "payments"} variant={tab === "payments" ? "contained" : "text"} onClick={() => setTab("payments")}>Платежи</Button>
+      <Button role="tab" aria-selected={tab === "support"} variant={tab === "support" ? "contained" : "text"} onClick={() => setTab("support")}>Поддержка</Button>
       <Button role="tab" aria-selected={tab === "content"} variant={tab === "content" ? "contained" : "text"} onClick={() => setTab("content")}>Редакция</Button>
       <Button role="tab" aria-selected={tab === "telegram"} variant={tab === "telegram" ? "contained" : "text"} onClick={() => setTab("telegram")}>Telegram</Button>
       <Button role="tab" aria-selected={tab === "rules"} variant={tab === "rules" ? "contained" : "text"} onClick={() => setTab("rules")}>Правила</Button>
     </Box>
-    {ready === null && <Box className="loading"><CircularProgress /></Box>}
-    {ready === true && (tab === "nodes" ? <NodesPage /> : tab === "subscribers" ? <SubscribersPage /> : tab === "tariffs" ? <TariffsPage /> : tab === "content" ? <EditorialPage /> : tab === "rules" ? <RuleSetsPage /> : <TelegramPage />)}
+    {tab === "nodes" ? <NodesPage /> : tab === "subscribers" ? <SubscribersPage /> : tab === "tariffs" ? <TariffsPage /> : tab === "payments" ? <Payments /> : tab === "support" ? <SupportJournal admin linkedId={ticket} /> : tab === "content" ? <EditorialPage /> : tab === "rules" ? <RuleSetsPage /> : <TelegramPage />}
   </Box></Box>;
 }
 

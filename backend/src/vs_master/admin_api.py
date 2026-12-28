@@ -21,7 +21,7 @@ from . import demo as demo_domain, exports, meta, ruleset_import, rulesets
 from .accounts import portal_link_token
 from .auth import current_admin
 from .bridge import BridgeClient, BridgeError
-from .models import (Account, Audit, ClientInvite, Device, Node, RuleSet, RuleSetSource, Setting,
+from .models import (Account, Audit, BillingOrder, ClientInvite, Device, Node, RuleSet, RuleSetSource, Setting,
                      Subscription, Tariff)
 from .notifications import enqueue_subscription
 
@@ -343,7 +343,8 @@ def update_tariff(tariff_id: int, body: TariffPatch, request: Request,
 def delete_tariff(tariff_id: int, request: Request, db: Session = Depends(get_db)):
     begin_write(db)
     row = get_tariff(db, tariff_id)
-    if db.scalar(select(Subscription.id).where(Subscription.tariff_id == tariff_id)) is not None:
+    if (db.scalar(select(Subscription.id).where(Subscription.tariff_id == tariff_id)) is not None
+            or db.scalar(select(BillingOrder.ref).where(BillingOrder.tariff_id == tariff_id)) is not None):
         raise APIError(409, 'master.tariff_in_use')
     db.delete(row)
     audit(db, 'tariff.delete', str(tariff_id), now(request))

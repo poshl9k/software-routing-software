@@ -11,7 +11,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import stars, support, support_delivery
+from . import stars, support, support_alerts, support_delivery
 from .accounts import portal_link_token, register_telegram
 from . import telegram_login
 from .models import Account, Setting, Subscription, Tariff, make_engine
@@ -47,6 +47,15 @@ def _private_sender(chat, sender):
     return (identity if isinstance(chat, dict) and chat.get('type') == 'private'
             and type(identity) is int and identity > 0 and isinstance(sender, dict)
             and type(sender.get('id')) is int and sender['id'] == identity else None)
+
+
+def _private_ack(result, destination):
+    chat = result.get('chat') if isinstance(result, dict) else None
+    if (not isinstance(chat, dict) or chat.get('type') != 'private'
+            or type(chat.get('id')) is not int or chat['id'] != destination
+            or type(result.get('message_id')) is not int or result['message_id'] <= 0):
+        raise ValueError('Invalid private Telegram acknowledgement')
+    return result['message_id']
 
 
 class Bot:
@@ -109,7 +118,7 @@ class Bot:
 
     def reply(self, identity, view, message=None):
         if view == 'start':
-            registration = register_telegram(self.engine, message)
+            registration = register_telegram(self.engine, message, clock=self.clock)
             if registration is None:
                 return None
             account_id, created = registration
@@ -131,7 +140,7 @@ class Bot:
         if view == 'login':
             # A stable link: it stays valid until the user rotates it in the
             # cabinet, so the button can be pressed repeatedly.
-            token = portal_link_token(self.engine, account_id, datetime.now(timezone.utc))
+            token = portal_link_token(self.engine, account_id, self.clock())
             return ('Постоянная ссылка на кабинет. Не пересылайте её: она заменяет пароль.',
                     {'inline_keyboard': [
                         [{'text': 'Открыть кабинет',
@@ -141,7 +150,7 @@ class Bot:
             subscription = db.scalar(select(Subscription).where(
                 Subscription.account_id == account_id).order_by(Subscription.id.desc()))
             if (subscription is None or subscription.status != 'active'
-                    or subscription.expires_at <= datetime.now(timezone.utc)):
+                    or subscription.expires_at <= self.clock()):
                 text = 'Подписка пока не активна.'
             else:
                 tariff = db.get(Tariff, subscription.tariff_id)
@@ -518,13 +527,7 @@ class Bot:
             message_id = None
             try:
                 result = await self.request(token, 'sendMessage', payload)
-                chat = result.get('chat') if isinstance(result, dict) else None
-                if (not isinstance(result, dict) or type(result.get('message_id')) is not int
-                        or result['message_id'] <= 0 or not isinstance(chat, dict)
-                        or type(chat.get('id')) is not int or chat['id'] != payload['chat_id']
-                        or chat.get('type') != 'private'):
-                    raise ValueError('Telegram returned an invalid notification acknowledgement')
-                message_id = result['message_id']
+                message_id = _private_ack(result, payload['chat_id'])
             except Exception as exc:
                 # Never log exception text/URLs, raw chat IDs, or message bodies.
                 logger.error('Telegram notification failed (%s)', type(exc).__name__)
@@ -567,15 +570,7 @@ class Bot:
                 # Plain text only: no parse_mode, no markup in journal bodies.
                 result = await self.request(token, 'sendMessage',
                                             {'chat_id': int(destination), 'text': body})
-                chat = result.get('chat') if isinstance(result, dict) else None
-                if (not isinstance(result, dict)
-                        or type(result.get('message_id')) is not int
-                        or result['message_id'] <= 0 or not isinstance(chat, dict)
-                        or type(chat.get('id')) is not int
-                        or chat['id'] != int(destination)
-                        or chat.get('type') != 'private'):
-                    raise ValueError('Telegram returned an invalid support delivery acknowledgement')
-                message_id = result['message_id']
+                message_id = _private_ack(result, int(destination))
             except Exception as exc:
                 # HTTP exception text can carry the token-bearing URL, chat ID
                 # or message body; log the exception type only.
@@ -583,6 +578,27 @@ class Bot:
             await self._io(lambda: support_delivery.finish_delivery(
                 self.engine, row_id, claim_token, now=self.clock(),
                 delivered=message_id is not None))
+
+    async def deliver_support_alerts(self, token):
+        bot_id = token.partition(':')[0]
+        if not support_alerts.enabled(bot_id):
+            return
+        for _ in range(3):
+            claim = await self._io(support_alerts.claim_alert, self.engine, bot_id, self.clock)
+            if claim is None:
+                break
+            ticket_id, lease, payload = claim
+            delivered = False
+            try:
+                result = await self.request(token, 'sendMessage', payload)
+                _private_ack(result, payload['chat_id'])
+                delivered = True
+            except Exception as exc:
+                logger.error('Operator alert failed (%s)', type(exc).__name__)
+            await self._io(support_alerts.finish_alert, self.engine, ticket_id, lease,
+                           self.clock, delivered)
+            if not delivered:
+                break
 
     async def run(self, token=None, *, sleep=asyncio.sleep):
         while True:
@@ -595,6 +611,11 @@ class Bot:
                 self.public_url = self._public_url(public)
                 await self.deliver_notifications(current)
                 await self.deliver_support_replies(current)
+                try:
+                    await self.deliver_support_alerts(current)
+                except Exception as exc:
+                    # The optional outbox must never prevent getUpdates.
+                    logger.error('Operator alert queue failed (%s)', type(exc).__name__)
                 await self.poll(current)
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code == 409:

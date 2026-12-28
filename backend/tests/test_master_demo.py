@@ -184,6 +184,39 @@ async def test_authenticated_telegram_link_gets_demo_without_email(rig):
     assert discovery.json()['subscription']['expires_at'] is None
 
 
+async def test_portal_eligible_to_first_device_and_spent_allowance(rig):
+    account_id = rig.ids['email']
+    with Session(rig.engine) as db:
+        demo.claim(db, db.get(Account, account_id), NOW)
+        db.commit()
+    client = rig.client
+    login = await client.post('/api/portal/login/link', json={'token': rig.token(account_id)})
+    assert login.status_code == 200
+    for _ in range(2):
+        view = (await client.get('/api/portal/me')).json()
+        assert view['subscription'] is None
+        assert view['usage'] == {'demo_state': 'eligible', 'demo_reason': None, 'cumulative_used_bytes': 0,
+                                 'cumulative_limit_bytes': 3 * GIB}
+        assert (await client.get('/api/portal/devices')).json()['devices'] == []
+    rig.advance(minutes=5)
+    created = await client.post('/api/portal/devices', json={'label': 'Первый'})
+    assert created.status_code in (200, 202)
+    view = (await client.get('/api/portal/me')).json()
+    assert view['usage']['demo_state'] == 'active'
+    assert view['subscription']['kind'] == 'demo'
+    assert view['subscription']['tariff']['device_limit'] == 1
+    assert datetime.fromisoformat(view['subscription']['expires_at']) == rig.clock[0] + timedelta(hours=72)
+    extra = await client.post('/api/portal/devices', json={'label': 'Второй'})
+    assert extra.status_code == 403 and extra.json()['error']['code'] == 'portal.device_limit'
+    with Session(rig.engine) as db:
+        demo.mark_exhausted(db, account_id, db.get(DemoGrant, account_id), 'bytes', rig.clock[0])
+        db.commit()
+    view = (await client.get('/api/portal/me')).json()
+    assert view['subscription']['status'] == 'expired'
+    assert view['usage']['demo_state'] == 'exhausted'
+    assert view['usage']['demo_reason'] == 'bytes'
+
+
 async def test_first_device_starts_72_hour_timer(rig):
     token = rig.token(rig.ids['email'])
     created = await rig.client.post('/api/client/devices',

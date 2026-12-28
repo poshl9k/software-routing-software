@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>vell-serv · Макет подписки</title>
+<style>
+/* Standalone prototype. Palette and type from frontend-master/theme.ts. */
+:root{--bg:#08090a;--panel:#0f1011;--surface:#191a1b;--hover:#28282c;--text:#f7f8f8;--soft:#d0d6e0;--muted:#8a8f98;--action:#828fff;--line:rgba(255,255,255,.08);--warning:#f2c94c;--ok:#10b981;color-scheme:dark;font:16px/1.5 Inter,system-ui,-apple-system,'Segoe UI',sans-serif;color:var(--text);background:var(--bg);font-variant-numeric:tabular-nums}
+*{box-sizing:border-box}body,h1,h2,p,dl,dd{margin:0}body{max-width:1072px;margin:auto;padding:0 clamp(16px,4vw,48px) 28px}header,nav,.line,.row,.switch{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header,.line,.row{justify-content:space-between}header{padding:18px 0;border-bottom:1px solid var(--line)}.brand{letter-spacing:-.05em;font-size:24px;font-weight:750}.brand span{color:var(--action)}nav,.switch{gap:4px}button{color:var(--soft);background:transparent;font:inherit;font-weight:550;min-height:44px;border:0;border-radius:8px;cursor:pointer;padding:9px 14px;touch-action:manipulation}button:hover{background:var(--hover);color:var(--text)}button[aria-pressed=true]:not(.row){background:var(--surface);color:var(--text);box-shadow:inset 0 -2px var(--action)}:focus-visible{outline:3px solid var(--action);outline-offset:3px}h1{font-size:clamp(28px,4vw,38px);letter-spacing:-.04em;line-height:1.16;text-wrap:balance}h2{font-size:19px;letter-spacing:-.02em}main{padding-top:32px}.lead{color:var(--soft);margin:10px 0 24px}.grid{display:grid;grid-template-columns:1.3fr 1fr;gap:clamp(20px,4vw,48px);align-items:start}.grid>*{min-width:0}.box{padding:22px;border-radius:12px;background:var(--panel);border:1px solid var(--line)}.row{width:100%;text-align:left;padding:14px 12px;border:1px solid transparent;margin:6px 0}.row[aria-pressed=true]{border-color:var(--action);background:var(--surface)}.row strong,.row small{display:block}.row strong{font-size:18px}.row b{font-size:21px;white-space:nowrap}.row small,small,.muted,dt{font-weight:400;font-size:14px;color:var(--soft)}.switch{margin:18px 0 12px}.switch button{flex:1;background:var(--panel)}.switch button:hover{background:var(--hover)}.range{margin-top:22px;padding-top:16px;border-top:1px solid var(--line)}input{accent-color:var(--action);width:100%;min-height:44px;cursor:pointer;margin:0}dl{margin:18px 0}.line{align-items:baseline;padding:6px 0}.sum{border-top:1px solid var(--line);margin-top:10px;padding-top:16px}.sum dd{font-size:28px;font-weight:700;letter-spacing:-.035em}.sum dt{font-size:16px;color:var(--text)}.credit{color:var(--ok)}.primary{background:var(--action);color:var(--bg);width:100%;margin-top:18px}.primary:hover{color:var(--text)}.note{margin-top:16px;color:var(--soft);font-size:14px}.warning{color:var(--warning)}footer{margin-top:30px;font-size:13px;color:var(--muted);border-top:1px solid var(--line);padding-top:16px}summary{cursor:pointer;min-height:44px;padding:10px 0;color:var(--action)}details p{max-width:55ch}a{color:var(--action)}[hidden]{display:none!important}
+@media(max-width:740px){.grid{grid-template-columns:1fr}header{gap:8px;padding:12px 0}main{padding-top:22px}.box{padding:16px}nav button{padding:8px 10px;font-size:14px}.row{padding:10px}.lead{margin-bottom:16px}.range{margin-top:12px}.switch{margin-top:8px}}
+</style>
+</head>
+<body>
+<header><div class="brand" translate="no">vell<span>-</span>serv</div><nav aria-label="Режим макета"><button data-mode="site">Сайт</button><button data-mode="account">Кабинет</button><button data-mode="admin">Админка</button></nav></header>
+<main>
+<h1 id="title"></h1><p class="lead" id="intro"></p>
+<div class="grid">
+<section id="controls" aria-label="Параметры подписки">
+<div class="switch" role="group" aria-label="Срок подписки"><button data-days="30">30 дней</button><button data-days="90">90 дней · −10%</button></div>
+<div id="plans" role="group" aria-label="Тариф"></div>
+<div class="range" id="scenario"><label class="line" for="left">Остаток «Стандарта»<strong id="daysLeft"></strong></label><input id="left" min="0" max="30" type="range" value="15"><small>Пример: оплачено 300 ₽ за 30 дней. Двигайте ползунок, чтобы проверить расчёт.</small></div>
+<p class="note" id="trial">Для знакомства — одно устройство, до 72 часов или 3 ГиБ. Отсчёт начнётся при добавлении устройства.</p>
+</section>
+<section id="ticket" hidden><h2>Запрос на возврат</h2><p class="lead">Пример обращения: «Хочу вернуть оплату. Какие данные нужны?»</p><p>Проверьте заказ, сумму и предыдущие возвраты. Согласуйте решение с абонентом и проведите возврат вручную.</p><details><summary>Что зафиксировать после проверки</summary><p>Номер операции, сумму, причину, решение по доступу и подтверждение провайдера. Закрытие обращения не возвращает деньги.</p></details></section>
+<section class="box" aria-labelledby="summary"><div aria-live="polite" aria-atomic="true"><h2 id="summary"></h2><dl id="bill"></dl><p id="effect" class="muted"></p></div><button class="primary" id="next"></button><p class="note" id="message" role="status" hidden></p></section>
+</div>
+</main>
+<footer>Интерактивный макет · Пример в рублях. Без входа, отправки заявок и списаний.</footer>
+<script>
+const el = id => document.getElementById(id);
+const plans = [ ['Личный', '2 устройства',150], ['Стандарт','5 устройств',300], ['Семейный','10 устройств',500] ];
+const money = new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',maximumFractionDigits:0});
+const rub = n => money.format(n);
+const forms = new Intl.PluralRules('ru');
+const days = n => `${n} ${{one:'день',few:'дня',many:'дней',other:'дня'}[forms.select(n)]}`;
+let mode = 'account', term = 30, plan = 2;
+function price(i){return plans[i][2]*(term===90?27:10)/10}
+function changeMode(value){mode=value;if(mode==='site')plan=1;if(mode==='account' && plan===0 && +el('left').value)plan=1;draw()}
+function line(name,value,cls=''){return `<div class="line ${cls}"><dt>${name}</dt><dd>${value}</dd></div>`}
+function draw(){
+ const site=mode==='site',admin=mode==='admin',left=site?0:+el('left').value;
+ if(!site && left && plan===0)plan=1;
+ const upgrade=left>0 && plan>1, renew=left>0 && plan===1, credit=upgrade?plans[1][2]*left/30:0;
+ const due=price(plan)-credit;
+ document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===mode)));
+ document.querySelectorAll('[data-days]').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.days===term)));
+ el('title').textContent=site?'Сколько устройств подключим?':admin?'Поддержка и платежи':'Моя подписка';
+ el('intro').textContent=site?'Выберите срок и сравните полную стоимость.':admin?'Пример для оператора · Возврат только вручную':left?`Стандарт · 5 устройств · Осталось ${days(left)}`:'Подписка истекла. Выберите новый тариф.';
+ el('trial').hidden=!site;el('controls').hidden=admin;el('ticket').hidden=!admin;el('scenario').hidden=site;
+ el('daysLeft').textContent=days(left);el('left').setAttribute('aria-valuetext',days(left));
+ plans.forEach(([name,devices],i)=>{const b=el('plan'+i);b.hidden=!!left && i===0;b.setAttribute('aria-pressed',String(i===plan));b.innerHTML=`<span><strong>${name}</strong><small>${devices}</small></span><b>${rub(price(i))}</b>`});
+ el('summary').textContent=admin?'Заказ для сверки':upgrade?'Переход на «Семейный»':renew?'Продление':'Ваш выбор';
+ el('bill').innerHTML=line(`${plans[plan][0]} · ${days(term)}`,rub(price(plan)))+(upgrade?line(`Зачёт за ${days(left)}`,rub(-credit),'credit'):'')+line(admin?'Сумма заказа':'К оплате',rub(due),'sum');
+ el('effect').textContent=admin?'Статус платежа нужно сверить у провайдера.':upgrade?'Новый срок начнётся после оплаты. Остаток уже вычтен из цены.':renew?`Прибавим ${days(term)} к оставшемуся сроку. Всего будет ${days(term+left)}.`:site?'Для оплаты в кабинете подтвердите почту.':'Новый срок начнётся после оплаты.';
+ el('next').textContent=admin?'Показать порядок возврата':site?'Перейти в кабинет':'Проверить условия'; el('message').hidden=true;
+}
+plans.forEach((p,i)=>{const b=document.createElement('button');b.id='plan'+i;b.className='row';b.onclick=()=>{plan=i;draw()};el('plans').append(b)});
+document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>changeMode(b.dataset.mode));
+document.querySelectorAll('[data-days]').forEach(b=>b.onclick=()=>{term=+b.dataset.days;draw()});
+el('left').oninput=draw;
+el('next').onclick=()=>{
+ if(mode==='site'){el('left').value='0';changeMode('account');document.querySelector('[data-mode="account"]').focus();return}
+ el('message').textContent=mode==='admin'?'Сначала сверка, затем ручная операция у провайдера. В журнале сохраните подтверждение и ответьте абоненту.':'Понадобится подтверждённая почта. Повторное списание не предусмотрено. За возвратом обратитесь в поддержку.';el('message').hidden=false;
+};draw();
+</script>
+</body></html>

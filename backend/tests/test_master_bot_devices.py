@@ -11,7 +11,7 @@ from cryptography.fernet import Fernet
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from vs_master.models import (Account, Audit, Base, Device, DeviceOp, Node,
+from vs_master.models import (Account, Audit, Base, Device, DeviceOp, Node, PortalLink,
                               Subscription, Tariff, make_engine)
 from vs_master.telegram_bot import Bot
 from vs_router.secrets import encrypt_secret
@@ -158,6 +158,28 @@ def operations(engine):
         return [(op.op, op.status) for op in db.scalars(select(DeviceOp).order_by(DeviceOp.id))]
 
 
+async def test_subscription_button_expires_at_exact_bot_deadline(rig):
+    deadline = NOW + timedelta(days=30)
+    clock = rig[6]
+    clock[0] = deadline - timedelta(microseconds=1)
+    assert 'Base' in messages(await send(rig, command('Подписка')))[0]['text']
+    clock[0] = deadline
+    assert messages(await send(rig, command('Подписка', 2)))[0]['text'] == 'Подписка пока не активна.'
+
+
+async def test_start_links_new_chat_at_bot_time(rig):
+    await send(rig, command('/start', identity=300))
+    with Session(rig[2]) as db:
+        account = db.scalar(select(Account).where(Account.telegram_chat_id == '300'))
+        assert account is not None and account.telegram_linked_at == NOW
+
+
+async def test_cabinet_link_uses_bot_clock(rig):
+    await send(rig, command('Личный кабинет'))
+    with Session(rig[2]) as db:
+        assert db.get(PortalLink, 1).created_at == NOW
+
+
 async def test_chat_keyboard_stays_available_and_labels_route_to_existing_actions(rig):
     calls = await send(rig, command('/start'))
     menu = messages(calls)[0]['reply_markup']
@@ -171,8 +193,9 @@ async def test_chat_keyboard_stays_available_and_labels_route_to_existing_action
     assert 'Base' in messages(calls)[0]['text']
     assert 'reply_markup' not in messages(calls)[0]
     calls = await send(rig, command('Личный кабинет', 3))
-    assert messages(calls)[0]['reply_markup']['inline_keyboard'][0][0]['url'].startswith(
-        'https://master.example/login#link=')
+    link = messages(calls)[0]['reply_markup']['inline_keyboard'][0][0]['url']
+    assert link.startswith('https://master.example/portal/login#link=')
+    assert link.partition('#link=')[2]
     calls = await send(rig, command('Устройства', 4))
     submenu = messages(calls)[0]['reply_markup']
     assert submenu == {'keyboard': [

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from vs_router.api.errors import APIError
 
-from . import demo
+from . import billing, checkout, demo, express
 from .mail import normalize_email
 from .models import Account, Audit, MagicLogin, PortalLink, Subscription, Tariff
 
@@ -45,7 +45,7 @@ class LinkProof(Payload):
     token: SecretStr = Field(min_length=1, max_length=128)
 
 
-def register_telegram(engine, message):
+def register_telegram(engine, message, *, clock=None):
     """Accept only a private Bot API message whose sender owns its chat ID."""
     if not isinstance(message, dict) or message.get('text') != '/start':
         return None
@@ -64,7 +64,7 @@ def register_telegram(engine, message):
     with Session(engine) as db:
         if db.get_bind().dialect.name == 'sqlite':
             db.execute(text('BEGIN IMMEDIATE'))
-        now = datetime.now(timezone.utc)
+        now = clock() if clock is not None else datetime.now(timezone.utc)
         account = db.scalar(select(Account).where(Account.telegram_chat_id == str(identity)))
         if account is not None:
             if account.status != 'active':
@@ -385,6 +385,53 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
     response.delete_cookie(COOKIE, httponly=True, secure=True, samesite='lax', path='/')
 
 
+class CheckoutRequest(Payload):
+    code: str = Field(min_length=1, max_length=32)
+    days: int = Field(strict=True, gt=0, le=3650)
+    request_key: str = Field(pattern=r'^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$')
+    expected_due: int = Field(strict=True, gt=0)
+    # Omitted means the original 1Plat contract and its exact JSON shape.
+    provider: str = Field(default='1plat', pattern=r'^(1plat|expressoplata)$')
+    test: bool = Field(default=False, strict=True)
+
+
+@router.get('/billing/preview')
+def billing_preview(request: Request, account: Account = Depends(current_account),
+                    db: Session = Depends(get_db)):
+    now = request.app.state.portal_auth.now()
+    state = request.app.state
+    oneplat = state.oneplat_client is not None and bool(account.email)
+    eo = bool(state.express_clients) and bool(account.email)
+    order = checkout.latest(db, account.id, now, enabled=oneplat, express_enabled=eo)
+    result = {**billing.preview(db, account, now=now), 'checkout_enabled': oneplat or eo,
+              'order': order}
+    provider = express.preview_provider(state, order)
+    if provider is not None:
+        result.update(provider)
+    return result
+
+
+@router.get('/billing/orders/latest')
+def latest_order(request: Request, account: Account = Depends(current_account), db: Session = Depends(get_db)):
+    state = request.app.state
+    enabled = state.oneplat_client is not None and bool(account.email)
+    express_enabled = bool(state.express_clients) and bool(account.email)
+    return {'order': checkout.latest(db, account.id, state.portal_auth.now(),
+                                     enabled=enabled, express_enabled=express_enabled)}
+
+
+def _checkout_account(account: Account = Depends(current_account), db: Session = Depends(get_db)):
+    # Release the session's connection before the network call and independent write transactions.
+    identity = account.id
+    db.close()
+    return identity
+
+
+@router.post('/billing/orders')
+async def checkout_order(body: CheckoutRequest, request: Request, account_id: int = Depends(_checkout_account)):
+    return await checkout.create(request.app.state, account_id, body)
+
+
 @router.get('/me')
 def me(request: Request, account: Account = Depends(current_account),
        db: Session = Depends(get_db)):
@@ -397,7 +444,7 @@ def me(request: Request, account: Account = Depends(current_account),
     usage = {'cumulative_used_bytes': grant['used_bytes'] if 'used_bytes' in grant
              else demo.cumulative_bytes(db, account.id),
              'cumulative_limit_bytes': grant.get('limit_bytes'),
-             'demo_state': grant['state']}
+             'demo_state': grant['state'], 'demo_reason': grant.get('reason')}
     if subscription is None:
         return {'account': {**public_account(account), 'email': account.email},
                 'subscription': None, 'usage': usage}
@@ -405,7 +452,7 @@ def me(request: Request, account: Account = Depends(current_account),
     expired = (subscription.status != 'active' or subscription.expires_at <=
                request.app.state.portal_auth.now() or tariff is None)
     return {'account': {**public_account(account), 'email': account.email},
-            'subscription': {'status': 'expired' if expired else 'active',
+            'subscription': {'kind': subscription.kind, 'status': 'expired' if expired else 'active',
                              'expires_at': subscription.expires_at,
                              'tariff': {'name': tariff.name, 'device_limit': tariff.device_limit,
                                         'term_days': tariff.term_days} if tariff is not None else None},

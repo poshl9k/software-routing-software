@@ -19,7 +19,7 @@ from datetime import timedelta
 from hashlib import sha256
 import re
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import Field, StrictStr, field_validator
 from sqlalchemy import delete, func, select
@@ -33,6 +33,7 @@ from .auth import current_admin, get_db
 from .accounts import current_account
 from .mail import begin_write, encrypt_body, normalize_email
 from .support_delivery import receipt_bot_id
+from .support_alerts import enqueue_alert
 from .models import (Account, Audit, SupportBotReceipt, SupportDelivery, SupportMessage,
                      SupportRateLimit, SupportTicket)
 
@@ -52,6 +53,7 @@ MAX_SUMMARY = 200
 MAX_PAGE = 100
 MAX_PAGE_LIMIT = 200
 MAX_MESSAGES = 200
+MAX_ID = 2**63 - 1  # SQLite INTEGER range for cursor ids
 MAX_REPLY = 4000
 MIN_KEY = 8
 MAX_KEY = 128
@@ -206,6 +208,7 @@ def add_ticket(db, source, body, now, *, account_id=None, reply_email=None, repl
     db.flush()
     db.add(SupportMessage(ticket_id=ticket.id, author='user', body=body, created_at=now))
     db.add(Audit(actor=source, action='support.ticket.create', detail=str(ticket.id), at=now))
+    enqueue_alert(db, ticket.id, now)
     return ticket
 
 
@@ -268,12 +271,28 @@ def replay_reply(existing, ticket_id, message, db):
     return reply_response(existing, channel, db, 200)
 
 
+def messages_page(db, ticket_id, limit=MAX_MESSAGES, before_message_id=None):
+    """Return ``(messages, has_older)`` for the newest ``limit`` rows.
+
+    Reading one extra row detects an older sibling without a second query.
+    Cursor pages keep the same chronological order and the same item shape;
+    ``has_older`` is reported separately so callers can add it at the top
+    level only when it is true.
+    """
+    statement = select(SupportMessage).where(SupportMessage.ticket_id == ticket_id)
+    if before_message_id is not None:
+        statement = statement.where(SupportMessage.id < before_message_id)
+    rows = db.scalars(statement.order_by(
+        SupportMessage.id.desc()).limit(limit + 1)).all()
+    has_older = len(rows) > limit
+    messages = [{'id': row.id, 'author': row.author, 'body': row.body,
+                 'created_at': row.created_at.isoformat()}
+                for row in reversed(rows[:limit])]
+    return messages, has_older
+
+
 def messages_view(db, ticket_id, limit=MAX_MESSAGES):
-    rows = db.scalars(select(SupportMessage).where(
-        SupportMessage.ticket_id == ticket_id).order_by(
-        SupportMessage.id.desc()).limit(limit)).all()
-    return [{'id': row.id, 'author': row.author, 'body': row.body,
-             'created_at': row.created_at.isoformat()} for row in reversed(rows)]
+    return messages_page(db, ticket_id, limit)[0]
 
 
 def find_ticket(db, ticket_id, *, account_id=None):
@@ -437,23 +456,35 @@ def portal_followup(ticket_id: int, body: FollowupBody, request: Request,
 
 @portal_router.get('/tickets')
 def list_portal_tickets(account: Account = Depends(current_account),
-                        db: Session = Depends(get_db), limit: int = MAX_PAGE):
-    rows = db.scalars(select(SupportTicket).where(
-        SupportTicket.account_id == account.id).order_by(
+                        db: Session = Depends(get_db), limit: int = MAX_PAGE,
+                        before_id: int | None = Query(default=None, ge=1, le=MAX_ID)):
+    statement = select(SupportTicket).where(SupportTicket.account_id == account.id)
+    if before_id is not None:
+        statement = statement.where(SupportTicket.id < before_id)
+    rows = db.scalars(statement.order_by(
         SupportTicket.id.desc()).limit(page_limit(limit))).all()
     return [ticket_view(ticket) for ticket in rows]
 
 
 @portal_router.get('/tickets/{ticket_id}')
 def read_portal_ticket(ticket_id: int, account: Account = Depends(current_account),
-                       db: Session = Depends(get_db)):
+                       db: Session = Depends(get_db),
+                       before_message_id: int | None = Query(
+                           default=None, ge=1, le=MAX_ID)):
     ticket = find_ticket(db, ticket_id, account_id=account.id)
-    return {'ticket': ticket_view(ticket), 'messages': messages_view(db, ticket.id)}
+    messages, has_older = messages_page(db, ticket.id,
+                                        before_message_id=before_message_id)
+    result = {'ticket': ticket_view(ticket), 'messages': messages}
+    if has_older:
+        result['has_older'] = True
+    return result
 
 
 @admin_router.get('/tickets')
 def admin_tickets(status: str | None = None, source: str | None = None,
-                  limit: int = MAX_PAGE, db: Session = Depends(get_db)):
+                  limit: int = MAX_PAGE,
+                  before_id: int | None = Query(default=None, ge=1, le=MAX_ID),
+                  db: Session = Depends(get_db)):
     if status is not None and status not in STATUSES:
         raise APIError(422, 'support.status_invalid')
     if source is not None and source not in SOURCES:
@@ -463,13 +494,17 @@ def admin_tickets(status: str | None = None, source: str | None = None,
         statement = statement.where(SupportTicket.status == status)
     if source is not None:
         statement = statement.where(SupportTicket.source == source)
+    if before_id is not None:
+        statement = statement.where(SupportTicket.id < before_id)
     rows = db.scalars(statement.order_by(
         SupportTicket.id.desc()).limit(page_limit(limit))).all()
     return [ticket_view(ticket, db) for ticket in rows]
 
 
 @admin_router.get('/tickets/{ticket_id}')
-def admin_ticket(ticket_id: int, db: Session = Depends(get_db)):
+def admin_ticket(ticket_id: int, db: Session = Depends(get_db),
+                 before_message_id: int | None = Query(
+                     default=None, ge=1, le=MAX_ID)):
     ticket = find_ticket(db, ticket_id)
     result = ticket_view(ticket, db)
     # Channel snapshots stay in the admin journal: replies use them verbatim.
@@ -477,7 +512,10 @@ def admin_ticket(ticket_id: int, db: Session = Depends(get_db)):
     result['reply_chat_id'] = ticket.reply_chat_id
     status, result['deliveries'] = delivery_view(ticket.id, db)
     result['delivery_status'] = status
-    result['messages'] = messages_view(db, ticket.id)
+    result['messages'], has_older = messages_page(
+        db, ticket.id, before_message_id=before_message_id)
+    if has_older:
+        result['has_older'] = True
     return result
 
 

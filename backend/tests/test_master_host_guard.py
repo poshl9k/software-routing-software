@@ -299,6 +299,11 @@ def test_registered_route_map_is_explicitly_classified(monkeypatch):
     assert classified['/api/portal/support/tickets'] == {'portal'}
     assert classified['/api/master-admin/support/tickets'] == {'admin'}
     assert classified['/api/portal/devices'] == {'portal'}
+    assert classified['/api/portal/billing/preview'] == {'portal'}
+    assert classified['/api/portal/billing/1plat/callback'] == {'portal'}
+    assert classified['/api/portal/billing/orders'] == {'portal'}
+    assert classified['/api/portal/billing/orders/latest'] == {'portal'}
+    assert classified['/api/master-admin/payments/1plat'] == {'admin'}
     assert classified['/api/portal/devices/{identity}/subscription'] == {'portal'}
     assert classified['/api/client/subscriptions'] == {'public', 'portal'}
     # Internal bridge paths live on vs_router's separate app, not on this one.

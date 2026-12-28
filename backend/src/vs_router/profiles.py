@@ -39,8 +39,11 @@ MODULE_PROFILES: dict[str, ModuleProfile] = {
     'vs_master.app': 'master',
     'vs_master.auth': 'master',
     'vs_master.backup': 'master',
+    'vs_master.billing': 'master',
+    'vs_master.bot_identity': 'master',
     'vs_master.bridge': 'master',
     'vs_master.change_admin_password': 'master',
+    'vs_master.checkout': 'master',
     'vs_master.client_api': 'master',
     'vs_master.content': 'master',
     'vs_master.device_bot': 'master',
@@ -49,19 +52,28 @@ MODULE_PROFILES: dict[str, ModuleProfile] = {
     'vs_master.downloads': 'master',
     'vs_master.email_recovery': 'master',
     'vs_master.exports': 'master',
+    'vs_master.express': 'master',
+    'vs_master.express_client': 'master',
     'vs_master.host_guard': 'master',
     'vs_master.mail': 'master',
+    'vs_master.meta': 'master',
     'vs_master.migrate_node': 'master',
     'vs_master.models': 'master',
     'vs_master.notifications': 'master',
+    'vs_master.oneplat': 'master',
+    'vs_master.oneplat_client': 'master',
+    'vs_master.oneplat_preflight': 'master',
+    'vs_master.oneplat_signature': 'master',
     'vs_master.payments_api': 'master',
     'vs_master.portal_api': 'master',
+    'vs_master.pricing': 'master',
     'vs_master.ruleset_import': 'master',
     'vs_master.rulesets': 'master',
     'vs_master.rulesets_api': 'master',
     'vs_master.stars': 'master',
     'vs_master.subscriptions_api': 'master',
     'vs_master.support': 'master',
+    'vs_master.support_alerts': 'master',
     'vs_master.support_delivery': 'master',
     'vs_master.worker': 'master',
     'vs_master.worker_main': 'master',
@@ -73,6 +85,9 @@ MODULE_PROFILES: dict[str, ModuleProfile] = {
     'vs_router': 'core',
     'vs_router.app': 'core',
     'vs_router.db': 'core',
+    'vs_router.firewall_0007': 'core',
+    'vs_router.hot_edit': 'core',
+    'vs_router.local_rules': 'core',
     'vs_router.management': 'core',
     'vs_router.masking': 'core',
     'vs_router.master_bridge_app': 'panel',
@@ -89,6 +104,7 @@ MODULE_PROFILES: dict[str, ModuleProfile] = {
     'vs_router.agent.apply': 'core',
     'vs_router.agent.boot_restore': 'core',
     'vs_router.agent.bootstrap_dns': 'core',
+    'vs_router.agent.catalog_prefetch': 'core',
     'vs_router.agent.clash': 'core',
     'vs_router.agent.console_menu': 'router',
     'vs_router.agent.setup_wizard': 'panel',
@@ -126,9 +142,11 @@ MODULE_PROFILES: dict[str, ModuleProfile] = {
     'vs_router.api.auth': 'core',
     'vs_router.api.backup': 'core',
     'vs_router.api.configuration': 'core',
+    'vs_router.api.dhcp_notes': 'router',
     'vs_router.api.diag': 'core',
     'vs_router.api.errors': 'core',
     'vs_router.api.host': 'core',
+    'vs_router.api.hot_edit': 'core',
     'vs_router.api.keygen': 'core',
     'vs_router.api.leases': 'router',
     'vs_router.api.portal_admin': 'panel',
@@ -180,12 +198,22 @@ KNOWN_CROSS_PROFILE_EDGES: dict[tuple[str, str], str] = {
         'Master app reuses the portal nested-error response handlers.',
     ('vs_master.auth', 'vs_router.api.errors'):
         'Master authentication uses the shared public error contract.',
+    ('vs_master.bot_identity', 'vs_portal.security'):
+        'The bot identity CLI reads the shared installation key to resolve the public username.',
+    ('vs_master.bot_identity', 'vs_router.schema'):
+        'The CLI uses the EncryptedSecret type re-exported by the secret helpers.',
+    ('vs_master.bot_identity', 'vs_router.secrets'):
+        'The CLI decrypts the configured master bot credential with the shared helpers.',
     ('vs_master.bridge', 'vs_router.api.errors'):
         'Master bridge translates shared API error contracts.',
     ('vs_master.client_api', 'vs_portal.security'):
         'Client share and challenge tokens are sealed with the shared installation key.',
     ('vs_master.demo', 'vs_router.api.errors'):
         'Demo entitlement returns the shared typed API error contract.',
+    ('vs_master.express', 'vs_router.api.errors'):
+        'ExpressOplata maps payment reservation and reconciliation errors to shared HTTP errors.',
+    ('vs_master.checkout', 'vs_router.api.errors'):
+        'Checkout maps reservation and reconciliation conflicts to the shared API errors.',
     ('vs_master.client_api', 'vs_router.api.errors'):
         'Native client discovery uses the shared public error contract.',
     ('vs_master.client_api', 'vs_router.schema'):
@@ -232,6 +260,10 @@ KNOWN_CROSS_PROFILE_EDGES: dict[tuple[str, str], str] = {
         'Master reuses portal UTC and Secret column-type helpers.',
     ('vs_master.models', 'vs_router.schema'):
         'Master reuses the shared EncryptedSecret schema type.',
+    ('vs_master.payments_api', 'vs_router.api.errors'):
+        'Payment reconciliation uses the shared error contract for rejected operations.',
+    ('vs_master.payments_api', 'vs_router.schema'):
+        'Payment requests use the strict shared Pydantic model base.',
     ('vs_master.portal_api', 'vs_portal.security'):
         'Master portal decrypts node credentials with the shared installation key.',
     ('vs_master.portal_api', 'vs_router.secrets'):
@@ -274,6 +306,8 @@ KNOWN_CROSS_PROFILE_EDGES: dict[tuple[str, str], str] = {
         'Master worker reads the shared installation secret key without owning portal state.',
     ('vs_master.worker', 'vs_router.secrets'):
         'Master worker encrypts persisted device material and decrypts bridge credentials.',
+    ('vs_router.app', 'vs_router.api.dhcp_notes'):
+        'The shared application registers the router DHCP client notes API.',
     ('vs_router.app', 'vs_router.api.leases'):
         'The shared application still registers the router DHCP lease API.',
     ('vs_router.app', 'vs_router.api.portal_admin'):
@@ -296,6 +330,8 @@ KNOWN_CROSS_PROFILE_EDGES: dict[tuple[str, str], str] = {
         'Apply and rollback still own router PPPoE artifact validation and readiness.',
     ('vs_router.agent.apply', 'vs_router.agent.unbound_service'):
         'The gated TProxy apply lifecycle still starts and stops split Unbound services.',
+    ('vs_router.api.backup', 'vs_router.api.dhcp_notes'):
+        'The shared backup format preserves DHCP client notes outside configuration snapshots.',
     ('vs_router.api.configuration', 'vs_router.generators.kea'):
         'Shared configuration validation still exercises the DHCP generator.',
     ('vs_router.api.configuration', 'vs_router.generators.networkd'):
@@ -310,6 +346,8 @@ KNOWN_CROSS_PROFILE_EDGES: dict[tuple[str, str], str] = {
         'Boot restoration still invokes interface-scoped router SSH recovery.',
     ('vs_router.agent.boot_restore', 'vs_router.agent.management_console'):
         'Boot restoration shares the provisioning console management identity check.',
+    ('vs_router.agent.daemon', 'vs_router.agent.health'):
+        'The routing_status RPC reads the router health snapshot under its capture gates.',
     ('vs_router.agent.daemon', 'vs_router.agent.ssh'):
         'The shared daemon still wires the router SSH controller into apply.',
     ('vs_router.agent.daemon', 'vs_router.agent.management_console'):

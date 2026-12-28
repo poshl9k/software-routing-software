@@ -23,7 +23,7 @@ import os
 
 from sqlalchemy import (JSON, BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey,
                         ForeignKeyConstraint, Integer, String, Text, Index, UniqueConstraint,
-                        create_engine, event, true)
+                        create_engine, event, text, true)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.pool import StaticPool
 
@@ -315,6 +315,175 @@ class Subscription(Base):
     status: Mapped[str] = mapped_column(String(8), nullable=False, default='active')
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
     notification_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default='0')
+
+
+class BillingOrder(Base):
+    """One fixed RUB quote. Never infer a payment from an order or browser redirect."""
+    __tablename__ = 'master_billing_orders'
+    __table_args__ = (
+        UniqueConstraint('account_id', 'request_key', name='uq_billing_request'),
+        Index('uq_billing_pending', 'account_id', unique=True, sqlite_where=text("state = 'pending'")),
+        CheckConstraint("currency = 'RUB' AND price = credit + due AND credit >= 0 AND due > 0",
+                        name='ck_billing_amount'),
+        CheckConstraint('days > 0 AND device_limit > 0 AND valid_until > created_at', name='ck_billing_terms'),
+        CheckConstraint("action IN ('purchase','renew','upgrade')", name='ck_billing_action'),
+        CheckConstraint("state IN ('pending','expired','paid')", name='ck_billing_state'),
+    )
+    ref: Mapped[str] = mapped_column(String(32), primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey('master_accounts.id'))
+    request_key: Mapped[str] = mapped_column(String(64))
+    tariff_id: Mapped[int] = mapped_column(ForeignKey('master_tariffs.id'))
+    code: Mapped[str] = mapped_column(String(32))
+    name: Mapped[str] = mapped_column(String(128))
+    device_limit: Mapped[int]
+    days: Mapped[int]
+    currency: Mapped[str] = mapped_column(String(3))
+    price: Mapped[int]
+    credit: Mapped[int]
+    due: Mapped[int]
+    action: Mapped[str] = mapped_column(String(12))
+    basis: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(12))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    valid_until: Mapped[datetime] = mapped_column(UTCDateTime())
+
+
+class OnePlatAttempt(Base):
+    """One durable reservation per order. A missing reply never permits a resend."""
+    __tablename__ = 'master_oneplat_attempts'
+    __table_args__ = (CheckConstraint("reason IN ('invoice_uncertain','invoice_invalid','invoice_timeout')",
+                                      name='ck_oneplat_attempt_reason'),)
+    order_ref: Mapped[str] = mapped_column(ForeignKey('master_billing_orders.ref'), primary_key=True)
+    reason: Mapped[str | None] = mapped_column(String(32))
+
+
+class OnePlatRelease(Base):
+    """An operator confirmed no payable invoice remains. Never a grant or a refund."""
+    __tablename__ = 'master_oneplat_releases'
+    order_ref: Mapped[str] = mapped_column(ForeignKey('master_oneplat_attempts.order_ref'), primary_key=True)
+    ticket_id: Mapped[int] = mapped_column(ForeignKey('master_support_tickets.id'))
+    at: Mapped[datetime] = mapped_column(UTCDateTime())
+
+
+class OnePlatBinding(Base):
+    """Written only by trusted invoice creation, never by the callback."""
+    __tablename__ = 'master_oneplat_bindings'
+    order_ref: Mapped[str] = mapped_column(ForeignKey('master_billing_orders.ref'), primary_key=True)
+    payment_id: Mapped[str] = mapped_column(String(32), unique=True)
+    guid: Mapped[str] = mapped_column(String(36), unique=True)
+
+
+class OnePlatEvent(Base):
+    """Redacted signed observations; unmatched orders must also be recordable."""
+    __tablename__ = 'master_oneplat_events'
+    __table_args__ = (
+        CheckConstraint("outcome IN ('granted','confirmed','ignored','review')", name='ck_oneplat_outcome'),
+        Index('ix_oneplat_review', 'outcome', 'received_at'),
+        Index('ix_oneplat_event_order', 'order_ref', 'outcome', 'received_at'),
+    )
+    fingerprint: Mapped[str] = mapped_column(String(64), primary_key=True)
+    order_ref: Mapped[str] = mapped_column(String(32))
+    payment_id: Mapped[str] = mapped_column(String(32))
+    status: Mapped[int]
+    amount_rub: Mapped[int] = mapped_column(BigInteger)
+    outcome: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str | None] = mapped_column(String(64))
+    received_at: Mapped[datetime] = mapped_column(UTCDateTime())
+
+
+class ExpressAttempt(Base):
+    """One durable ExpressOplata reservation per order; never a second invoice."""
+    __tablename__ = 'master_express_attempts'
+    __table_args__ = (
+        CheckConstraint("reason IS NULL OR reason IN ('invoice_timeout','invoice_invalid',"
+                        "'invoice_uncertain','sbp_unavailable','ttl_short')",
+                        name='ck_express_attempt_reason'),
+    )
+    order_ref: Mapped[str] = mapped_column(ForeignKey('master_billing_orders.ref'), primary_key=True)
+    test: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # Immutable provider idempotency key: the local order ref.
+    order_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+
+
+class ExpressBinding(Base):
+    """Invoice identity written only by a trusted create response or GET lookup."""
+    __tablename__ = 'master_express_bindings'
+    __table_args__ = (UniqueConstraint('invoice_id', name='uq_express_invoice'),)
+    order_ref: Mapped[str] = mapped_column(ForeignKey('master_billing_orders.ref'), primary_key=True)
+    invoice_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    test: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    pay_url: Mapped[str] = mapped_column(String(500), nullable=False)
+
+
+class ExpressCheck(Base):
+    """Durable GET reconciliation lease for one reserved invoice."""
+    __tablename__ = 'master_express_checks'
+    __table_args__ = (
+        CheckConstraint("state IN ('pending','done','review')", name='ck_express_check_state'),
+        Index('ix_express_check_due', 'state', 'next_attempt_at'),
+    )
+    order_ref: Mapped[str] = mapped_column(ForeignKey('master_billing_orders.ref'), primary_key=True)
+    test: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    state: Mapped[str] = mapped_column(String(12), nullable=False, default='pending',
+                                       server_default='pending')
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default='0')
+    next_attempt_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(64))
+
+
+class ExpressEvent(Base):
+    """Redacted durable webhook inbox; unmatched events are retained for review."""
+    __tablename__ = 'master_express_events'
+    __table_args__ = (
+        CheckConstraint("outcome IN ('pending','granted','confirmed','ignored','review')",
+                        name='ck_express_outcome'),
+        CheckConstraint("status IN ('pending','done')", name='ck_express_event_status'),
+        Index('ix_express_event_due', 'status', 'next_attempt_at'),
+        Index('ix_express_event_order', 'order_ref', 'outcome', 'received_at'),
+    )
+    event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    type: Mapped[str] = mapped_column(String(32), nullable=False)
+    test: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created: Mapped[int] = mapped_column(Integer, nullable=False)
+    received_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    # No FK: a signed event may name an order this master has never issued.
+    order_ref: Mapped[str | None] = mapped_column(String(64))
+    invoice_id: Mapped[str | None] = mapped_column(String(64))
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(12), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default='0')
+    next_attempt_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+
+
+class BillingFulfillment(Base):
+    """A payment funds exactly one period, transferable to an upgrade only once."""
+    __tablename__ = 'master_billing_fulfillments'
+    __table_args__ = (
+        Index('ix_billing_periods', 'subscription_id', 'end'),
+        CheckConstraint('end > start AND start >= paid_at', name='ck_billing_period'),
+    )
+    order_ref: Mapped[str] = mapped_column(ForeignKey('master_billing_orders.ref'), primary_key=True)
+    charge_id: Mapped[str] = mapped_column(String(128), unique=True)
+    subscription_id: Mapped[int] = mapped_column(ForeignKey('master_subscriptions.id'))
+    paid_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    start: Mapped[datetime] = mapped_column(UTCDateTime())
+    end: Mapped[datetime] = mapped_column(UTCDateTime())
+    transferred_to: Mapped[str | None] = mapped_column(ForeignKey('master_billing_orders.ref'))
+
+
+class BillingRefund(Base):
+    """Support ledger only: no money movement and no automatic access changes."""
+    __tablename__ = 'master_billing_refunds'
+    __table_args__ = (CheckConstraint('amount > 0', name='ck_billing_refund'),
+                      Index('ix_billing_refunds_order', 'order_ref'))
+    reference: Mapped[str] = mapped_column(String(128), primary_key=True)
+    order_ref: Mapped[str] = mapped_column(ForeignKey('master_billing_fulfillments.order_ref'))
+    amount: Mapped[int]
+    actor: Mapped[str] = mapped_column(String(64))
+    recorded_at: Mapped[datetime] = mapped_column(UTCDateTime())
 
 
 class SubscriptionNotification(Base):
@@ -666,6 +835,24 @@ class SupportTicket(Base):
     reply_chat_id: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class SupportAlert(Base):
+    """One operator signal per new ticket; no message or recipient copy."""
+    __tablename__ = 'master_support_alerts'
+    __table_args__ = (
+        CheckConstraint("status IN ('pending', 'delivered', 'failed', 'suppressed')",
+                        name='ck_master_support_alert_status'),
+        CheckConstraint('attempts BETWEEN 0 AND 5', name='ck_master_support_alert_attempts'),
+        Index('ix_master_support_alert_due', 'status', 'next_attempt_at', 'ticket_id'),
+    )
+    ticket_id: Mapped[int] = mapped_column(ForeignKey('master_support_tickets.id'), primary_key=True)
+    route_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(12), nullable=False, server_default='pending')
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default='0')
+    next_attempt_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
+    claim_token: Mapped[str | None] = mapped_column(String(32))
+    ack_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 
 class SupportMessage(Base):

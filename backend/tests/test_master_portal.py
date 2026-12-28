@@ -131,6 +131,68 @@ async def login(rig):
     return response
 
 
+async def test_billing_preview_is_private_and_read_only(master_portal):
+    from vs_master import billing
+    from vs_master.models import BillingFulfillment, BillingOrder, DemoGrant
+
+    client, engine, clock, *_, ids = master_portal
+    url = '/api/portal/billing/preview'
+    assert (await client.get(url)).status_code == 401
+    await login(master_portal)
+    with Session(engine) as db, db.begin():
+        db.get(Account, ids['account']).email = 'alice@example.org'
+        db.scalars(select(Subscription)).one().status = 'expired'
+        for name, limit in [('Личный', 2), ('Стандарт', 5), ('Семейный', 10)]:
+            db.add(Tariff(name=name, device_limit=limit, term_days=30))
+    order = billing.create_order(engine, account_id=ids['account'], code='standard', days=30,
+                                 request_key='first', now=NOW)
+    billing.confirm_payment(engine, ref=order.ref, account_id=ids['account'], charge_id='test:first',
+                            amount=order.due, currency='RUB', now=NOW)
+    clock[0] += timedelta(days=15)
+    response = await client.get(url + '?account_id=999&credit=99999')
+    assert response.status_code == 200, response.text
+    assert response.headers['cache-control'] == 'no-store'
+    data = response.json()
+    assert set(data) == {'offers', 'email_required', 'as_of', 'checkout_enabled', 'order'}
+    assert data['checkout_enabled'] is False and data['order'] is None
+    assert not data['email_required'] and datetime.fromisoformat(data['as_of']) == clock[0]
+    offers = {(row['code'], row['days']): row for row in data['offers']}
+    assert len(offers) == 6
+    family = offers['family', 30]
+    assert set(family) == {'name', 'code', 'days', 'device_limit', 'price', 'quote', 'reason'}
+    assert (family['name'], family['device_limit'], family['price'], family['reason']) == ('Семейный', 10, 50000, None)
+    upgrade = family['quote']
+    assert (upgrade['action'], upgrade['credit'], upgrade['due']) == ('upgrade', 15000, 35000)
+    assert datetime.fromisoformat(upgrade['end']) == clock[0] + timedelta(days=30)
+    renewal = offers['standard', 90]['quote']
+    assert (renewal['action'], renewal['credit'], renewal['due']) == ('renew', 0, 81000)
+    assert datetime.fromisoformat(renewal['end']) == NOW + timedelta(days=120)
+    assert offers['personal', 30]['reason'] == 'billing.downgrade'
+    assert offers['personal', 30]['quote'] is None
+    assert (await client.get(url)).json() == data
+    assert (await client.post(url)).status_code == 405
+    with Session(engine) as db:
+        assert db.scalars(select(BillingOrder)).one().ref == order.ref
+        assert db.scalars(select(BillingFulfillment)).one().transferred_to is None
+        assert db.scalars(select(Subscription)).one().expires_at == NOW + timedelta(days=30)
+        assert db.scalar(select(DemoGrant)) is None
+
+
+async def test_billing_preview_handles_legacy_and_missing_tariffs(master_portal):
+    client, engine, *_ = master_portal
+    await login(master_portal)
+    url = '/api/portal/billing/preview'
+    data = (await client.get(url)).json()
+    assert data['email_required'] is True
+    assert all(row['quote'] is None and row['reason'] == 'billing.tariff' for row in data['offers'])
+    with Session(engine) as db, db.begin():
+        db.scalars(select(Subscription)).one().status = 'expired'
+        db.add(Tariff(name='Стандарт', device_limit=5, term_days=30))
+    offers = (await client.get(url)).json()['offers']
+    assert [row['quote']['action'] for row in offers if row['quote']] == ['purchase', 'purchase']
+    assert all(row['reason'] == 'billing.tariff' for row in offers if row['code'] != 'standard')
+
+
 def tunnel_state(*, devices=None):
     return {'subscription': {'status': 'active'}, 'devices': devices or [],
             'tunnel': {'name': 'awg0', 'protocol': 'awg', 'public_key': 'server-public',

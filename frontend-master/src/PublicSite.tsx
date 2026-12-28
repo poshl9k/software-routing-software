@@ -1,13 +1,15 @@
 import { Alert, Box, Button, Card, Chip, CircularProgress, Link as MuiLink, Stack, TextField, Typography } from "@mui/material";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, Navigate, Route, Routes, useParams } from "react-router-dom";
 import { publicApi, type PublicContentItem, type PublicContentKind, type PublicDownloads, type PublicRelease } from "./api";
 import { Markdown } from "./markdown";
+import { formatPrice, PUBLIC_CATALOG, PUBLIC_PLAN_CODES } from "./PublicPricing";
 
-// Public shell: neutral copy only. No tariffs, prices, promises or marketing
-// claims live here — published documents come from the content API.
+// Public shell: the only place that shows the service description, the draft
+// catalog and draft legal documents. No payment flow is mounted here.
 const NAV = [
   { to: "/", label: "Главная" },
+  { to: "/tariffs", label: "Тарифы" },
   { to: "/news", label: "Новости" },
   { to: "/wiki", label: "Инструкции" },
   { to: "/downloads", label: "Загрузки" },
@@ -46,6 +48,14 @@ function PageHead({ title, lead }: { title: string; lead?: string }) {
     </Typography>
     {lead && <Typography color="text.secondary" sx={{ maxWidth: 640 }}>{lead}</Typography>}
   </Stack>;
+}
+
+function DraftNotice({ children }: { children?: ReactNode }) {
+  return <Alert severity="info" role="note" sx={{ mb: 3 }}>
+    <Typography component="span" sx={{ fontWeight: 650 }}>Черновик. </Typography>
+    {children ?? "Условия и цены не одобрены владельцем."}
+    {" "}Оплата не принимается: этот текст не является действующими условиями продажи.
+  </Alert>;
 }
 
 function useContent(kind: PublicContentKind) {
@@ -112,14 +122,18 @@ function Home() {
         Сервис доступа
       </Typography>
       <Typography color="text.secondary" sx={{ mt: 2, maxWidth: 620, fontSize: { xs: 16, sm: 17 }, lineHeight: 1.65 }}>
-        Новости, инструкции по подключению и клиенты для ваших устройств — в одном месте.
-        Вход в личный кабинет — по ссылке в правом верхнем углу.
+        VPN-сервис vell-serv: подключение устройств через личный кабинет по выбранному тарифу.
+        Здесь — описание услуги, проектные тарифы, документы и поддержка. Условия и цены
+        приведены в черновике до одобрения владельцем.
       </Typography>
       <Stack direction="row" spacing={2} sx={{ mt: 4, flexWrap: "wrap" }}>
-        <Button component={Link} to="/wiki" variant="contained" size="large" sx={{ px: 3 }}>Как подключиться</Button>
+        <Button component={Link} to="/tariffs" variant="contained" size="large" sx={{ px: 3 }}>Смотреть тарифы</Button>
+        <Button component={Link} to="/wiki" variant="outlined" size="large" sx={{ px: 3 }}>Как подключиться</Button>
         <Button component={Link} to="/downloads" variant="outlined" size="large" sx={{ px: 3 }}>Скачать клиент</Button>
       </Stack>
     </Box>
+
+    <DraftNotice>Описание услуги, цены и тексты документов подготовлены для ознакомления и ещё не согласованы.</DraftNotice>
 
     <Box component="section">
       <Typography component="h2" variant="h6" sx={{ mb: 2, fontWeight: 650 }}>Разделы</Typography>
@@ -308,6 +322,78 @@ function Support() {
   </Box>;
 }
 
+function Tariffs() {
+  return <Box>
+    <PageHead title="Тарифы"
+      lead="Проектные условия подписки: число устройств и срок. Цена указана за весь срок, без указания скорости." />
+    <DraftNotice>Тарифы и цены не утверждены владельцем; каталог приведён для ознакомления.</DraftNotice>
+    <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { xs: "1fr", md: "1fr 1fr", lg: "repeat(3, 1fr)" } }}>
+      {PUBLIC_PLAN_CODES.map((code) => {
+        const offers = PUBLIC_CATALOG.filter((offer) => offer.code === code);
+        const name = offers[0]?.name ?? code;
+        const devices = offers[0]?.devices ?? 0;
+        return <Card key={code} elevation={0} sx={{ p: 3, border: 1, borderColor: "divider",
+          background: "rgba(255,255,255,.012)" }}>
+          <Typography component="h2" sx={{ fontSize: 21, fontWeight: 650, letterSpacing: "-0.01em" }}>{name}</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>До {devices} устройств</Typography>
+          <Stack divider={<Box sx={{ borderBottom: 1, borderColor: "divider" }} />} sx={{ mt: 2 }}>
+            {offers.map((offer) => <Stack key={offer.days} direction="row" justifyContent="space-between"
+              alignItems="baseline" spacing={2} sx={{ py: 1.5 }}>
+              <Typography>{offer.days} дней</Typography>
+              <Typography sx={{ fontWeight: 650 }}>{formatPrice(offer.priceKopecks)}</Typography>
+            </Stack>)}
+          </Stack>
+        </Card>;
+      })}
+    </Box>
+    <Typography variant="body2" color="text.secondary" sx={{ mt: 4 }}>
+      Документы: <MuiLink component={Link} to="/offer" underline="hover">оферта и возвраты (черновик)</MuiLink>
+      {" · "}<MuiLink component={Link} to="/privacy" underline="hover">политика обработки данных (черновик)</MuiLink>.
+    </Typography>
+  </Box>;
+}
+
+type LegalKind = "offer" | "privacy";
+
+// Draft texts only. No requisites, retention periods, payment terms or
+// performance promises are asserted until the owner approves the wording.
+const LEGAL_PAGES: Record<LegalKind, {
+  title: string; lead: string; sections: { title: string; body: string }[];
+}> = {
+  offer: {
+    title: "Оферта (черновик)",
+    lead: "Проект условий подписки на VPN-сервис vell-serv.",
+    sections: [
+      { title: "Услуга", body: "Сервис предоставляет доступ к личному кабинету, где подключаются устройства по выбранному тарифу. Состав и условия услуги подлежат согласованию с владельцем." },
+      { title: "Срок и устройства", body: "Проектные сроки подписки — 30 или 90 дней; число устройств зависит от тарифа. Актуальные значения указаны на странице тарифов." },
+      { title: "Возврат", body: "Возврат рассматривается вручную через поддержку по обращению. Автоматического возврата нет; перечень оснований, сроки и способ подтверждения операции не определены до одобрения владельцем." },
+    ],
+  },
+  privacy: {
+    title: "Политика обработки данных (черновик)",
+    lead: "Проект текста. Действующий порядок обработки данных не установлен.",
+    sections: [
+      { title: "Обращения", body: "Форма поддержки запрашивает адрес электронной почты и текст сообщения, чтобы ответить на обращение." },
+      { title: "Не определено", body: "Состав данных, сроки хранения, получатели и передача третьим лицам не согласованы; этот текст не описывает действующий порядок обработки." },
+    ],
+  },
+};
+
+function LegalPage({ kind }: { kind: LegalKind }) {
+  const doc = LEGAL_PAGES[kind];
+  return <Box sx={{ maxWidth: 720 }}>
+    <PageHead title={doc.title} lead={doc.lead} />
+    <DraftNotice>Текст документа не одобрен владельцем и не создаёт обязательств.</DraftNotice>
+    <Stack spacing={3} component="section">
+      {doc.sections.map((section) => <Box key={section.title}>
+        <Typography component="h2" sx={{ fontWeight: 650, mb: 1 }}>{section.title}</Typography>
+        <Typography color="text.secondary" sx={{ lineHeight: 1.7 }}>{section.body}</Typography>
+      </Box>)}
+    </Stack>
+    <Button component={Link} to="/support" sx={{ mt: 4 }}>Задать вопрос в поддержку</Button>
+  </Box>;
+}
+
 function SiteHeader({ cabinetUrl }: { cabinetUrl: string }) {
   return <Box component="header" sx={{ position: "sticky", top: 0, zIndex: 10, backdropFilter: "blur(12px)",
     background: "rgba(8,9,10,.72)", borderBottom: 1, borderColor: "divider" }}>
@@ -339,6 +425,9 @@ export function PublicSite({ host }: { host?: string }) {
       sx={{ width: "min(1280px, calc(100% - 40px))", mx: "auto", py: { xs: 5, md: 8 }, flex: 1 }}>
       <Routes>
         <Route path="/" element={<Home />} />
+        <Route path="/tariffs" element={<Tariffs />} />
+        <Route path="/offer" element={<LegalPage kind="offer" />} />
+        <Route path="/privacy" element={<LegalPage kind="privacy" />} />
         <Route path="/news" element={<ContentList kind="news" title="Новости" lead="Изменения в сервисе и объявления." />} />
         <Route path="/news/:slug" element={<ContentPage kind="news" />} />
         <Route path="/wiki" element={<ContentList kind="wiki" title="Инструкции" lead="Подключение устройств, шаг за шагом." />} />
@@ -352,7 +441,11 @@ export function PublicSite({ host }: { host?: string }) {
       <Stack direction="row" justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={2}
         sx={{ width: "min(1280px, calc(100% - 40px))", mx: "auto" }}>
         <Typography variant="caption" color="text.secondary">vell-serv · сервис доступа</Typography>
-        <MuiLink href={cabinetUrl} underline="hover" variant="body2">Войти в кабинет</MuiLink>
+        <Stack direction="row" spacing={2} flexWrap="wrap" useFlexGap>
+          <MuiLink component={Link} to="/offer" underline="hover" variant="body2">Оферта (черновик)</MuiLink>
+          <MuiLink component={Link} to="/privacy" underline="hover" variant="body2">Политика (черновик)</MuiLink>
+          <MuiLink href={cabinetUrl} underline="hover" variant="body2">Войти в кабинет</MuiLink>
+        </Stack>
       </Stack>
     </Box>
   </Box>;
